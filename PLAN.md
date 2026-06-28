@@ -10,6 +10,8 @@ Latest request: after login, users should have explicit options to add and manag
 
 Additional requested planning items: support exporting expense data as JSON or Excel, analyze category spending against per-category limits, and when a category is deleted, remap affected expenses to a default category instead of leaving them uncategorized.
 
+Latest transaction-entry rule: users should only need to enter the transaction amount and select a subcategory/tag; the selected subcategory/tag must automatically link the transaction to its parent category.
+
 ## Approach
 
 Build a full-stack web app using:
@@ -21,9 +23,10 @@ Build a full-stack web app using:
 Recommended high-level shape:
 - Create a React web app for adding, listing, editing, deleting, filtering, and summarizing expenses.
 - Create a NestJS REST API for authentication, expense, category, tag/subcategory, source, export, and limit management.
-- Define an expense data model with date, amount, category, tag/subcategory, source/payment account, optional notes, owner user, and timestamps.
+- Define an expense data model with date, amount, category, tag/subcategory, optional source/payment account, optional notes, owner user, and timestamps. The user-facing add-transaction flow should require only amount and subcategory/tag selection; category is derived from the selected subcategory/tag.
 - Seed default categories such as `Need`, `Want`, and `Investment`, with tags/subcategories such as `Family`, `Shopping`, and `Grocery`.
 - After login, show management options for the user to add, edit, and delete their own categories, tags/subcategories, and sources.
+- Model each tag/subcategory as belonging to one parent category, so selecting a tag/subcategory automatically determines the category for the expense.
 - Allow each category and tag/subcategory to have an optional user-defined spending limit, with reporting that compares actual spending against the configured limit.
 - When a category is deleted, reassign existing expenses in that category to a user-owned default category before deleting or archiving the category.
 - Scope all user-created expenses, categories, tags/subcategories, sources, exports, and limits to the logged-in user.
@@ -66,7 +69,7 @@ When implementation begins, reuse the planned auth/session ownership model so re
 - [x] Confirm target platform and technology stack: web app with React, Bun, NestJS, and a database.
 - [x] Confirm exact database choice: PostgreSQL.
 - [x] Confirm authentication requirement: login/accounts required.
-- [x] Define category/tag/source behavior: one category, optional tag/subcategory, and one source per expense; defaults are created for each user and user-customizable.
+- [x] Define category/tag/source behavior: each tag/subcategory belongs to one category; adding a transaction requires amount and tag/subcategory selection, and the category is automatically derived. Source can be optional or defaulted.
 - [x] Define tag/subcategory limit behavior: each user-owned tag/subcategory can have an optional spending limit.
 - [x] Define category limit behavior: each user-owned category can have an optional spending limit, and reports should compare actual category spending to that limit.
 - [x] Define category deletion behavior: deleting a category should remap affected expenses to a user-owned default category.
@@ -74,6 +77,7 @@ When implementation begins, reuse the planned auth/session ownership model so re
 - [ ] Create Bun-based monorepo structure for `apps/web` and `apps/api`.
 - [x] Create standalone PostgreSQL database schema for users, expenses, user-scoped categories, user-scoped tags/subcategories with optional limit fields, user-scoped sources, and reminder preferences. Reminder preference fields should include user owner, enabled flag, daily time, timezone if needed, and timestamps.
 - [x] Update standalone PostgreSQL database schema to include per-category limits and default-category handling.
+- [x] Update standalone PostgreSQL database schema so tags/subcategories belong to categories and expenses automatically derive `category_id` from the selected `tag_id`.
 - [ ] Implement database migrations in the future app structure when app creation begins.
 - [ ] Seed default categories/tags such as Need, Want, Investment, Family, Shopping, and Grocery for each new user; default tag limits can start empty/null unless the user sets them.
 - [ ] Implement NestJS auth APIs for register, login, and current user session using JWT.
@@ -91,7 +95,7 @@ When implementation begins, reuse the planned auth/session ownership model so re
 ## Verification
 
 - Run the app locally.
-- Add expenses with different categories, tags/subcategories, sources, amounts, optional notes, and dates.
+- Add expenses by entering an amount and selecting a tag/subcategory; verify category is automatically linked from the selected tag/subcategory.
 - Verify logged-in users can add, edit, and delete categories, tags/subcategories, and sources, and those options appear after login.
 - Verify users can set, update, clear, and view a spending limit per category and per tag/subcategory.
 - Verify deleting a category remaps affected expenses to the default category.
