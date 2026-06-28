@@ -73,7 +73,7 @@ When implementation begins, reuse the planned auth/session ownership model so re
 - [x] Define export behavior: users should be able to export expenses as JSON or Excel files, using current filters when applicable.
 - [ ] Create Bun-based monorepo structure for `apps/web` and `apps/api`.
 - [x] Create standalone PostgreSQL database schema for users, expenses, user-scoped categories, user-scoped tags/subcategories with optional limit fields, user-scoped sources, and reminder preferences. Reminder preference fields should include user owner, enabled flag, daily time, timezone if needed, and timestamps.
-- [ ] Update standalone PostgreSQL database schema to include per-category limits and default-category handling.
+- [x] Update standalone PostgreSQL database schema to include per-category limits and default-category handling.
 - [ ] Implement database migrations in the future app structure when app creation begins.
 - [ ] Seed default categories/tags such as Need, Want, Investment, Family, Shopping, and Grocery for each new user; default tag limits can start empty/null unless the user sets them.
 - [ ] Implement NestJS auth APIs for register, login, and current user session using JWT.
