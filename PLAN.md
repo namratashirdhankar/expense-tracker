@@ -29,7 +29,7 @@ Recommended high-level shape:
 
 ## Files to modify
 
-Likely files/directories to create or modify:
+Likely files/directories to create or modify later:
 - `README.md` — update setup and usage instructions.
 - `package.json` / `bun.lockb` — workspace scripts and dependencies, if using a monorepo layout.
 - `apps/web/` — React frontend application.
@@ -43,6 +43,10 @@ Likely files/directories to create or modify:
 - `apps/api/src/reminders/` — reminder preference API/module for storing each user's daily reminder time and enabled/disabled state.
 - `apps/api/src/database/` — database configuration and migrations/schema.
 - `.env.example` — documented environment variables for database/API configuration.
+
+Current schema-only files:
+- `db/schema.sql` — standalone PostgreSQL schema for the planned data model.
+- `db/README.md` — schema table summary and apply command.
 
 ## Reuse
 
@@ -58,8 +62,9 @@ When implementation begins, reuse the planned auth/session ownership model so re
 - [x] Confirm authentication requirement: login/accounts required.
 - [x] Define category/tag/source behavior: one category, optional tag/subcategory, and one source per expense; defaults are created for each user and user-customizable.
 - [x] Define tag/subcategory limit behavior: each user-owned tag/subcategory can have an optional spending limit.
-- [x] Create Bun-based monorepo structure for `apps/web` and `apps/api`.
-- [x] Implement database schema and migrations for users, expenses, user-scoped categories, user-scoped tags/subcategories with optional limit fields, user-scoped sources, and reminder preferences. Reminder preference fields should include user owner, enabled flag, daily time, timezone if needed, and timestamps.
+- [ ] Create Bun-based monorepo structure for `apps/web` and `apps/api`.
+- [x] Create standalone PostgreSQL database schema for users, expenses, user-scoped categories, user-scoped tags/subcategories with optional limit fields, user-scoped sources, and reminder preferences. Reminder preference fields should include user owner, enabled flag, daily time, timezone if needed, and timestamps.
+- [ ] Implement database migrations in the future app structure when app creation begins.
 - [ ] Seed default categories/tags such as Need, Want, Investment, Family, Shopping, and Grocery for each new user; default tag limits can start empty/null unless the user sets them.
 - [ ] Implement NestJS auth APIs for register, login, and current user session using JWT.
 - [ ] Implement NestJS CRUD APIs for expenses, categories, tags/subcategories including limits, and sources.
