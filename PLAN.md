@@ -19,7 +19,7 @@ Build a full-stack web app using:
 Recommended high-level shape:
 - Create a React web app for adding, listing, editing, deleting, filtering, and summarizing expenses.
 - Create a NestJS REST API for authentication, expense, category, tag/subcategory, source, and tag limit management.
-- Define an expense data model with date, amount, category, tag/subcategory, source/payment account, notes, owner user, and timestamps.
+- Define an expense data model with date, amount, category, tag/subcategory, source/payment account, optional notes, owner user, and timestamps.
 - Seed default categories such as `Need`, `Want`, and `Investment`, with tags/subcategories such as `Family`, `Shopping`, and `Grocery`.
 - After login, show management options for the user to add, edit, and delete their own categories, tags/subcategories, and sources.
 - Allow each tag/subcategory to have an optional user-defined spending limit, with reporting that compares actual spending against the configured limit.
@@ -79,7 +79,7 @@ When implementation begins, reuse the planned auth/session ownership model so re
 ## Verification
 
 - Run the app locally.
-- Add expenses with different categories, tags/subcategories, sources, amounts, and dates.
+- Add expenses with different categories, tags/subcategories, sources, amounts, optional notes, and dates.
 - Verify logged-in users can add, edit, and delete categories, tags/subcategories, and sources, and those options appear after login.
 - Verify users can set, update, clear, and view a spending limit per tag/subcategory.
 - Verify expenses can be listed, edited, deleted, filtered, and summarized correctly.
