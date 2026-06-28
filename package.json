@@ -1,15 +1,13 @@
 {
   "name": "expense-tracker",
-  "version": "0.1.0",
   "private": true,
   "type": "module",
+  "workspaces": ["apps/*"],
   "scripts": {
-    "dev": "bun --watch src/server.ts",
-    "start": "bun src/server.ts",
-    "test": "bun test"
-  },
-  "dependencies": {},
-  "devDependencies": {
-    "@types/bun": "latest"
+    "dev": "bun run --filter '*' dev",
+    "dev:api": "bun --cwd apps/api run dev",
+    "dev:web": "bun --cwd apps/web run dev",
+    "build": "bun --cwd apps/api run build && bun --cwd apps/web run build",
+    "test": "bun --cwd apps/api run test"
   }
 }
