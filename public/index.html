@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Expense Tracker</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>Expense Tracker</h1>
+        <p>Add a transaction by entering amount and selecting a subcategory. Category is linked automatically.</p>
+      </header>
+
+      <section id="login-card" class="card">
+        <h2>Login</h2>
+        <form id="login-form">
+          <label>Name <input name="name" value="Demo User" required /></label>
+          <label>Email <input name="email" type="email" value="demo@example.com" required /></label>
+          <button>Login</button>
+        </form>
+      </section>
+
+      <section id="app" hidden>
+        <div class="grid">
+          <section class="card">
+            <h2>Add transaction</h2>
+            <form id="expense-form">
+              <label>Amount <input name="amount" type="number" min="0.01" step="0.01" required /></label>
+              <label>Subcategory <select name="tagId" required></select></label>
+              <label>Source <select name="sourceId"><option value="">None</option></select></label>
+              <label>Notes <textarea name="notes" rows="3" placeholder="Optional notes"></textarea></label>
+              <button>Add</button>
+            </form>
+          </section>
+
+          <section class="card">
+            <h2>Manage category</h2>
+            <form id="category-form">
+              <label>Name <input name="name" required /></label>
+              <label>Limit <input name="limitAmount" type="number" min="0" step="0.01" /></label>
+              <label class="inline"><input name="isDefault" type="checkbox" /> Default category</label>
+              <button>Add category</button>
+            </form>
+          </section>
+
+          <section class="card">
+            <h2>Manage subcategory</h2>
+            <form id="tag-form">
+              <label>Category <select name="categoryId" required></select></label>
+              <label>Name <input name="name" required /></label>
+              <label>Limit <input name="limitAmount" type="number" min="0" step="0.01" /></label>
+              <button>Add subcategory</button>
+            </form>
+          </section>
+
+          <section class="card">
+            <h2>Manage source</h2>
+            <form id="source-form">
+              <label>Name <input name="name" required /></label>
+              <button>Add source</button>
+            </form>
+          </section>
+        </div>
+
+        <section class="card">
+          <h2>Category limit analysis</h2>
+          <table id="analysis-table"></table>
+        </section>
+
+        <section class="card">
+          <h2>Transactions</h2>
+          <div class="actions">
+            <a id="export-json" href="#">Export JSON</a>
+            <a id="export-excel" href="#">Export Excel</a>
+          </div>
+          <table id="expense-table"></table>
+        </section>
+      </section>
+    </main>
+    <script src="/app.js" type="module"></script>
+  </body>
+</html>
