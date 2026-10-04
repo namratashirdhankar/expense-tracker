@@ -1,0 +1,139 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum TransactionType {
+  INCOME
+  EXPENSE
+  INVESTMENT
+  TRANSFER
+  REFUND
+  FRIEND_EXPENSE
+  SETTLEMENT_RECEIVED
+  SETTLEMENT_PAID
+}
+
+enum ReviewStatus {
+  PENDING
+  APPROVED
+  NEEDS_ATTENTION
+  EXCLUDED
+}
+
+model User {
+  id           String            @id @default(uuid())
+  name         String
+  email        String            @unique
+  categories   Category[]
+  accounts     Account[]
+  friends      Friend[]
+  transactions Transaction[]
+  imported     ImportedMessage[]
+  createdAt    DateTime          @default(now())
+}
+
+model Category {
+  id            String        @id @default(uuid())
+  userId        String
+  user          User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name          String
+  icon          String?
+  kind          String        @default("expense")
+  monthlyLimit  Decimal?
+  archived      Boolean       @default(false)
+  subcategories Subcategory[]
+  transactions  Transaction[]
+
+  @@unique([userId, name])
+}
+
+model Subcategory {
+  id            String        @id @default(uuid())
+  categoryId    String
+  category      Category      @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  name          String
+  monthlyLimit  Decimal?
+  transactions  Transaction[]
+
+  @@unique([categoryId, name])
+}
+
+model Account {
+  id           String        @id @default(uuid())
+  userId       String
+  user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name         String
+  type         String
+  provider     String?
+  maskedId     String?
+  active       Boolean       @default(true)
+  transactions Transaction[]
+
+  @@unique([userId, name])
+}
+
+model Friend {
+  id         String             @id @default(uuid())
+  userId     String
+  user       User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name       String
+  email      String?
+  avatarSeed String?
+  splits     TransactionSplit[]
+}
+
+model Transaction {
+  id              String           @id @default(uuid())
+  userId          String
+  user            User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  amount          Decimal
+  currency        String           @default("INR")
+  type            TransactionType
+  reviewStatus    ReviewStatus     @default(APPROVED)
+  description     String
+  merchant        String?
+  occurredAt      DateTime         @default(now())
+  categoryId      String?
+  category        Category?        @relation(fields: [categoryId], references: [id])
+  subcategoryId   String?
+  subcategory     Subcategory?     @relation(fields: [subcategoryId], references: [id])
+  accountId       String?
+  account         Account?         @relation(fields: [accountId], references: [id])
+  note            String?
+  importedMessage ImportedMessage?
+  splits          TransactionSplit[]
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+}
+
+model TransactionSplit {
+  id            String      @id @default(uuid())
+  transactionId String
+  transaction   Transaction @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+  friendId      String?
+  friend        Friend?     @relation(fields: [friendId], references: [id], onDelete: SetNull)
+  label         String
+  amount        Decimal
+  isUser        Boolean     @default(false)
+}
+
+model ImportedMessage {
+  id                String       @id @default(uuid())
+  userId            String
+  user              User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  provider          String       @default("gmail")
+  providerMessageId String
+  sender            String?
+  subject           String?
+  confidence        String       @default("medium")
+  transactionId     String?      @unique
+  transaction       Transaction? @relation(fields: [transactionId], references: [id], onDelete: SetNull)
+  createdAt         DateTime     @default(now())
+
+  @@unique([userId, provider, providerMessageId])
+}
