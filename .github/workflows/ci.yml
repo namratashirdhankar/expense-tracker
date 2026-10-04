@@ -2,18 +2,75 @@ name: CI
 
 on:
   push:
-    branches: [main, feature/expensepilot-mvp]
+    branches: [main]
   pull_request:
     branches: [main]
 
 jobs:
-  build:
+  build-and-smoke-test:
     runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: expensepilot
+          POSTGRES_PASSWORD: expensepilot
+          POSTGRES_DB: expensepilot
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U expensepilot -d expensepilot"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      DATABASE_URL: postgresql://expensepilot:expensepilot@localhost:5432/expensepilot?schema=public
+      PORT: 4000
+      WEB_ORIGIN: http://localhost:5173
+
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: npm install
-      - run: npm --workspace apps/api run prisma:generate
-      - run: npm run build
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Generate Prisma client
+        run: npm --workspace apps/api run prisma:generate
+
+      - name: Build backend and frontend
+        run: npm run build
+
+      - name: Create database schema
+        run: npm run db:push
+
+      - name: Seed demo data
+        run: npm run db:seed
+
+      - name: Start API
+        run: |
+          npm --workspace apps/api run start > /tmp/expensepilot-api.log 2>&1 &
+          echo $! > /tmp/expensepilot-api.pid
+
+      - name: Wait for API
+        run: |
+          for i in {1..30}; do
+            if curl -fsS http://localhost:4000/health > /dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          cat /tmp/expensepilot-api.log
+          exit 1
+
+      - name: Run API smoke tests
+        run: node scripts/smoke-test.mjs
+
+      - name: Print API logs on failure
+        if: failure()
+        run: cat /tmp/expensepilot-api.log || true
