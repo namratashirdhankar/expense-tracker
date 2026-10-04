@@ -42,7 +42,7 @@ export class AppController {
       const amount = Number(tx.amount);
       if (tx.type === TransactionType.INCOME) income += amount;
       if (tx.type === TransactionType.INVESTMENT) investments += amount;
-      if ([TransactionType.EXPENSE, TransactionType.FRIEND_EXPENSE].includes(tx.type)) {
+      if (tx.type === TransactionType.EXPENSE || tx.type === TransactionType.FRIEND_EXPENSE) {
         const mySplit = tx.splits.find((s) => s.isUser);
         expenses += tx.type === TransactionType.FRIEND_EXPENSE && mySplit ? Number(mySplit.amount) : amount;
       }
