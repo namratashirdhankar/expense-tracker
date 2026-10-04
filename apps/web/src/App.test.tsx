@@ -1,6 +1,6 @@
 import '@testing-library/jest-dom/vitest';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import App from './App';
 
 const jsonResponse = (body: unknown) => Promise.resolve({
@@ -8,6 +8,11 @@ const jsonResponse = (body: unknown) => Promise.resolve({
   json: () => Promise.resolve(body),
   text: () => Promise.resolve(JSON.stringify(body)),
 } as Response);
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
 beforeEach(() => {
   const bootstrap = {
@@ -53,16 +58,16 @@ describe('ExpensePilot navigation and tabs', () => {
     render(<App />);
     expect(await screen.findByText(/Make your money/i)).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name:/Review/i }));
+    fireEvent.click(within(document.querySelector('.bottom-nav') as HTMLElement).getByRole('button', { name:/Review/i }));
     expect(screen.getByRole('heading', { name:/Review Inbox/i })).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name:/Friends/i }));
+    fireEvent.click(within(document.querySelector('.bottom-nav') as HTMLElement).getByRole('button', { name:/Friends/i }));
     expect(screen.getByRole('heading', { name:'Friends' })).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name:/Categories/i }));
+    fireEvent.click(within(document.querySelector('.bottom-nav') as HTMLElement).getByRole('button', { name:/Categories/i }));
     expect(screen.getByRole('heading', { name:'Categories' })).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name:/Home/i }));
+    fireEvent.click(within(document.querySelector('.bottom-nav') as HTMLElement).getByRole('button', { name:/Home/i }));
     expect(screen.getByText(/Make your money/i)).toBeInTheDocument();
 
     fireEvent.click(document.querySelector('.fab') as HTMLButtonElement);
@@ -94,7 +99,7 @@ describe('ExpensePilot navigation and tabs', () => {
   it('makes review filters functional', async () => {
     render(<App />);
     await screen.findByText(/Make your money/i);
-    fireEvent.click(screen.getByRole('button', { name:/Review/i }));
+    fireEvent.click(within(document.querySelector('.bottom-nav') as HTMLElement).getByRole('button', { name:/Review/i }));
 
     const filters = screen.getByRole('tablist', { name:'Review filters' });
     fireEvent.click(within(filters).getByRole('tab', { name:/Needs attention/i }));
@@ -112,7 +117,7 @@ describe('ExpensePilot navigation and tabs', () => {
   it('opens and submits the add-category form', async () => {
     render(<App />);
     await screen.findByText(/Make your money/i);
-    fireEvent.click(screen.getByRole('button', { name:/Categories/i }));
+    fireEvent.click(within(document.querySelector('.bottom-nav') as HTMLElement).getByRole('button', { name:/Categories/i }));
     fireEvent.click(screen.getByRole('button', { name:/Add category/i }));
 
     fireEvent.change(screen.getByPlaceholderText('e.g. Family'), { target:{ value:'Health' } });
