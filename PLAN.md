@@ -1,107 +1,758 @@
-# Expense Tracker App Plan
+# Expense Tracker — Product & Technical Plan
 
-## Context
+## 1. Product vision
 
-The repository is currently a minimal `expense-tracker` project with only a README. The goal is to build an app that records expenses and organizes them by category, subcategory/tag, amount, source, and date.
+Build a personal finance tracker inspired by the useful parts of Fold and Splitwise, but with more control over categories, automation, review, and friend expenses.
 
-New request: add a reminder feature for adding expenses, so users can be prompted to record expenses they may otherwise forget.
+The app should answer these questions quickly:
 
-Latest request: after login, users should have explicit options to add and manage their own categories, tags, and sources before or while entering expenses. Tags are also treated as subcategories, and each tag/subcategory should support an optional spending limit.
+- How much did I earn this month?
+- How much did I actually spend?
+- Where did my money go?
+- How much did I invest?
+- How much money do friends owe me?
+- How much do I owe friends?
+- Which imported transactions still need review?
+- How much am I saving each month?
 
-Additional requested planning items: support exporting expense data as JSON or Excel, analyze category spending against per-category limits, and when a category is deleted, remap affected expenses to a default category instead of leaving them uncategorized.
+A key principle is that **money paid on behalf of a friend is not fully a personal expense**. The app must separate the payment amount from the user's actual share and receivable/payable balance.
 
-Latest transaction-entry rule: users should only need to enter the transaction amount and select a subcategory/tag; the selected subcategory/tag must automatically link the transaction to its parent category.
+---
 
-## Approach
+## 2. Core user flow
 
-Build a full-stack web app using:
-- **Frontend:** React running with Bun tooling.
-- **Backend:** NestJS API running with Bun.
-- **Database:** PostgreSQL.
-- **Authentication:** login/accounts required in the first version.
+1. User signs in.
+2. Salary and other income can be entered manually or configured as recurring.
+3. Transactions can come from:
+   - manual entry
+   - Gmail transaction emails
+   - future CSV/statement import
+4. Imported transactions enter a **Review Inbox**.
+5. The app suggests category/subcategory based on merchant rules and previous corrections.
+6. User reviews once and can:
+   - approve
+   - change category
+   - add/edit tags
+   - mark as transfer/investment/refund
+   - split with friends
+7. Approved transactions appear in dashboard and analytics.
+8. Friend balances update automatically when a transaction is split.
+9. Settlements reduce outstanding balances without being counted as income or expense.
 
-Recommended high-level shape:
-- Create a React web app for adding, listing, editing, deleting, filtering, and summarizing expenses.
-- Create a NestJS REST API for authentication, expense, category, tag/subcategory, source, export, and limit management.
-- Define an expense data model with date, amount, category, tag/subcategory, optional source/payment account, optional notes, owner user, and timestamps. The user-facing add-transaction flow should require only amount and subcategory/tag selection; category is derived from the selected subcategory/tag.
-- Seed default categories such as `Need`, `Want`, and `Investment`, with tags/subcategories such as `Family`, `Shopping`, and `Grocery`.
-- After login, show management options for the user to add, edit, and delete their own categories, tags/subcategories, and sources.
-- Model each tag/subcategory as belonging to one parent category, so selecting a tag/subcategory automatically determines the category for the expense.
-- Allow each category and tag/subcategory to have an optional user-defined spending limit, with reporting that compares actual spending against the configured limit.
-- When a category is deleted, reassign existing expenses in that category to a user-owned default category before deleting or archiving the category.
-- Scope all user-created expenses, categories, tags/subcategories, sources, exports, and limits to the logged-in user.
-- Add basic reporting by month, category, tag/subcategory, source, category limit usage, and tag limit usage.
-- Add export functionality so logged-in users can download their filtered or full expense data as JSON or Excel (`.xlsx`).
-- Add expense-entry reminders tied to the logged-in user: in-app notifications, daily schedule, user-configurable after login, and always shown at the scheduled time regardless of whether an expense was already added that day.
+---
 
-## Files to modify
+## 3. Feature scope
 
-Likely files/directories to create or modify later:
-- `README.md` — update setup and usage instructions.
-- `package.json` / `bun.lockb` — workspace scripts and dependencies, if using a monorepo layout.
-- `apps/web/` — React frontend application.
-- `apps/api/` — NestJS backend application.
-- `apps/api/src/auth/` — login/register/JWT authentication module.
-- `apps/api/src/users/` — user entity/model and user lookup service.
-- `apps/api/src/expenses/` — expense API module/controller/service.
-- `apps/api/src/categories/` — user-scoped category API module/controller/service, including optional per-category spending limits and default-category remapping on delete.
-- `apps/api/src/tags/` — user-scoped tag/subcategory API module/controller/service, including optional per-tag spending limits.
-- `apps/api/src/sources/` — user-scoped expense source/payment account API module/controller/service.
-- `apps/api/src/exports/` — export API/module for JSON and Excel downloads.
-- `apps/api/src/reports/` — reporting API/module for category/tag spending versus configured limits.
-- `apps/api/src/reminders/` — reminder preference API/module for storing each user's daily reminder time and enabled/disabled state.
-- `apps/api/src/database/` — database configuration and migrations/schema.
-- `.env.example` — documented environment variables for database/API configuration.
+### 3.1 Authentication
 
-Current schema-only files:
-- `db/schema.sql` — standalone PostgreSQL schema for the planned data model.
-- `db/README.md` — schema table summary and apply command.
+- Register/login.
+- JWT-based authentication.
+- Every transaction, friend, category, rule, account, reminder, and setting belongs to the logged-in user.
 
-## Reuse
+### 3.2 Income
 
-No reusable app code exists yet. Current repository only contains:
-- `README.md`
+Support:
 
-When implementation begins, reuse the planned auth/session ownership model so reminder preferences, exports, category limits, and tag/subcategory limits are scoped to the logged-in user, like expenses/categories/tags/sources.
+- salary
+- bonus
+- freelance income
+- interest
+- refunds/reimbursements
+- other income
 
-## Steps
+Important distinction:
 
-- [x] Confirm target platform and technology stack: web app with React, Bun, NestJS, and a database.
-- [x] Confirm exact database choice: PostgreSQL.
-- [x] Confirm authentication requirement: login/accounts required.
-- [x] Define category/tag/source behavior: each tag/subcategory belongs to one category; adding a transaction requires amount and tag/subcategory selection, and the category is automatically derived. Source can be optional or defaulted.
-- [x] Define tag/subcategory limit behavior: each user-owned tag/subcategory can have an optional spending limit.
-- [x] Define category limit behavior: each user-owned category can have an optional spending limit, and reports should compare actual category spending to that limit.
-- [x] Define category deletion behavior: deleting a category should remap affected expenses to a user-owned default category.
-- [x] Define export behavior: users should be able to export expenses as JSON or Excel files, using current filters when applicable.
-- [ ] Create Bun-based monorepo structure for `apps/web` and `apps/api`.
-- [x] Create standalone PostgreSQL database schema for users, expenses, user-scoped categories, user-scoped tags/subcategories with optional limit fields, user-scoped sources, and reminder preferences. Reminder preference fields should include user owner, enabled flag, daily time, timezone if needed, and timestamps.
-- [x] Update standalone PostgreSQL database schema to include per-category limits and default-category handling.
-- [x] Update standalone PostgreSQL database schema so tags/subcategories belong to categories and expenses automatically derive `category_id` from the selected `tag_id`.
-- [ ] Implement database migrations in the future app structure when app creation begins.
-- [ ] Seed default categories/tags such as Need, Want, Investment, Family, Shopping, and Grocery for each new user; default tag limits can start empty/null unless the user sets them.
-- [ ] Implement NestJS auth APIs for register, login, and current user session using JWT.
-- [ ] Implement NestJS CRUD APIs for expenses, categories including limits and default-category remapping on delete, tags/subcategories including limits, and sources.
-- [ ] Implement JSON and Excel export APIs for full or filtered expense data.
-- [ ] Implement React screens for expense create/list/edit/delete flows.
-- [ ] Implement after-login management screens or modal options to add/edit/delete categories with spending limits, tags/subcategories with spending limits, and sources.
-- [ ] Implement export UI controls for JSON and Excel downloads.
-- [ ] Implement reminder settings UI available after login, allowing the user to enable/disable the reminder and choose the daily reminder time.
-- [ ] Implement in-app notification behavior that always prompts the logged-in user at their configured scheduled time, regardless of whether they already added expenses that day.
-- [ ] Implement filters and summary/report views.
-- [ ] Add validation, formatting, API error handling, and basic tests.
-- [ ] Update documentation.
+- friend settlement received is **not income**
+- refund can reverse/reduce an earlier expense
+- internal transfer is **not income or expense**
 
-## Verification
+Later, allow recurring salary configuration.
 
-- Run the app locally.
-- Add expenses by entering an amount and selecting a tag/subcategory; verify category is automatically linked from the selected tag/subcategory.
-- Verify logged-in users can add, edit, and delete categories, tags/subcategories, and sources, and those options appear after login.
-- Verify users can set, update, clear, and view a spending limit per category and per tag/subcategory.
-- Verify deleting a category remaps affected expenses to the default category.
-- Verify expenses can be listed, edited, deleted, filtered, and summarized correctly.
-- Verify reports show category and tag/subcategory spending against configured limits.
-- Verify users can export full and filtered expense data as JSON and Excel files.
-- Verify reminders can be configured after login, persisted per user, and trigger as in-app notifications at the scheduled daily time.
-- Verify reminders still appear even if the user has already added an expense that day.
-- Run any tests/lint/build commands added by the chosen stack.
+### 3.3 Transactions
+
+Transaction types:
+
+- INCOME
+- EXPENSE
+- INVESTMENT
+- TRANSFER
+- REFUND
+- FRIEND_EXPENSE
+- SETTLEMENT_RECEIVED
+- SETTLEMENT_PAID
+
+Each transaction can contain:
+
+- amount
+- date/time
+- description
+- merchant
+- type
+- category
+- subcategory
+- tags
+- payment account/card
+- source
+- review status
+- notes
+- import metadata
+
+Review states:
+
+- PENDING
+- APPROVED
+- NEEDS_ATTENTION
+- EXCLUDED
+
+### 3.4 Custom categories
+
+Users must be able to add, edit, archive, and manage their own categories.
+
+Example:
+
+- Food
+- Rent
+- Shopping
+- Travel
+- Groceries
+- Bills
+- Medical
+- Entertainment
+- Subscriptions
+- Gifts
+- Investment
+- Salary
+- Other
+
+Each category may have:
+
+- name
+- icon
+- type: income / expense / both
+- optional monthly budget/limit
+- active/archive state
+- default/fallback marker
+
+### 3.5 Subcategories
+
+Support category -> subcategory hierarchy.
+
+Example:
+
+Food
+- Dining
+- Delivery
+- Groceries
+
+Travel
+- Cab
+- Train
+- Flight
+- Hotel
+
+Shopping
+- Clothing
+- Electronics
+- Home
+
+A subcategory belongs to one parent category.
+
+For quick manual entry, selecting a subcategory should automatically determine the parent category.
+
+### 3.6 Tags
+
+Tags are separate from categories.
+
+Example:
+
+- Friends
+- Weekend
+- Work
+- Vacation
+- Birthday
+- Reimbursable
+
+A transaction may have multiple tags.
+
+This gives flexible filtering without making the category structure messy.
+
+---
+
+## 4. Friend expenses — Splitwise-style behavior
+
+### Supported cases
+
+- I paid and a friend owes me.
+- Friend paid and I owe them.
+- Split equally.
+- Split by exact amount.
+- Split by percentage.
+- Split by shares.
+
+Example:
+
+Restaurant bill = ₹3,000
+
+- Me = ₹1,000
+- Friend A = ₹1,000
+- Friend B = ₹1,000
+- Paid by me
+
+Result:
+
+- card/payment transaction = ₹3,000
+- my actual personal expense = ₹1,000
+- Friend A owes me = ₹1,000
+- Friend B owes me = ₹1,000
+
+The dashboard must not report ₹3,000 as my personal food spending.
+
+### Settlements
+
+When a friend returns money:
+
+- create settlement record
+- reduce friend balance
+- do not treat it as salary/income
+
+Friend screen should show:
+
+- current balance
+- transaction history
+- amount owed to me
+- amount I owe
+- settle-up action
+
+---
+
+## 5. Gmail transaction import
+
+The user has created a dedicated email account for this workflow.
+
+### Goal
+
+Use Gmail as an automatic transaction source so card/bank expense emails can be imported, categorized, and reviewed once.
+
+### Flow
+
+Gmail OAuth
+-> read finance/transaction emails
+-> detect supported bank/card template
+-> extract transaction
+-> deduplicate
+-> categorize
+-> add to Review Inbox
+-> user approves/corrects
+
+### Extract where available
+
+- amount
+- currency
+- merchant
+- date/time
+- bank/card
+- masked card/account digits
+- debit/credit indication
+- email message ID
+- sender
+- subject
+
+### Import safety
+
+- Prefer Gmail read-only access.
+- Do not send/delete emails.
+- Store only the fields needed for the finance record where possible.
+- Keep provider message ID for deduplication.
+- Do not import the same transaction twice.
+
+### Categorization priority
+
+1. User-defined merchant rule.
+2. Previously learned correction.
+3. Known merchant mapping.
+4. Keyword/rule-based classifier.
+5. Optional AI classification.
+6. Uncategorized.
+
+Example:
+
+SWIGGY -> Food > Delivery
+
+If the user changes TOIT to Food > Dining, create/update a merchant rule so future TOIT transactions can be categorized automatically.
+
+---
+
+## 6. Review Inbox
+
+This is a core screen.
+
+Each imported item should show:
+
+- amount
+- merchant
+- date
+- source/card
+- suggested category
+- confidence/status
+
+Available actions:
+
+- Approve
+- Change category
+- Change subcategory
+- Add tags
+- Split
+- Mark as investment
+- Mark as transfer
+- Mark as refund
+- Exclude
+- Merge/resolve duplicate
+
+Support bulk approval for high-confidence transactions.
+
+---
+
+## 7. Accounts and payment sources
+
+Track payment sources separately from expense categories.
+
+Examples:
+
+- HDFC Diners Club
+- UPI
+- Bank account
+- Cash
+- Other credit card
+
+Fields:
+
+- name
+- type
+- provider
+- masked identifier
+- active/inactive
+
+No full card numbers or banking passwords should be stored.
+
+---
+
+## 8. Dashboard
+
+Monthly summary should show:
+
+- total income
+- actual personal expenses
+- investments
+- friend receivables
+- friend payables
+- net friend balance
+- savings
+- savings rate
+- pending review count
+
+Suggested formula:
+
+Net savings = income - personal expenses - investments
+
+Friend receivables/payables should be shown separately rather than distorting personal spending.
+
+Dashboard sections:
+
+- monthly summary cards
+- expense-by-category chart
+- spending trend
+- budget/limit progress
+- recent transactions
+- pending review transactions
+- friends who owe me / friends I owe
+
+---
+
+## 9. Analytics
+
+Support:
+
+- month-over-month expense comparison
+- category breakdown
+- subcategory breakdown
+- merchant breakdown
+- account/card breakdown
+- income vs expense
+- savings rate
+- investment amount
+- category limit usage
+- largest transactions
+- friend-related balances
+
+Filters:
+
+- date range
+- category
+- subcategory
+- tag
+- account/card
+- transaction type
+- friend
+- source
+- review status
+
+---
+
+## 10. Budgets and limits
+
+Allow optional monthly limits on:
+
+- categories
+- subcategories
+
+Examples:
+
+Food budget = ₹10,000/month
+Shopping budget = ₹5,000/month
+
+Show:
+
+- amount spent
+- amount remaining
+- percentage used
+- over-budget status
+
+---
+
+## 11. Export
+
+Support:
+
+- JSON
+- CSV
+- Excel (.xlsx)
+
+Exports should respect active filters when requested.
+
+Later, add a monthly report export.
+
+---
+
+## 12. Reminders
+
+Optional user-configurable reminder:
+
+- enabled/disabled
+- daily reminder time
+- timezone
+
+Purpose:
+
+- remind user to review pending imported transactions
+- optionally remind user to add cash/manual expenses
+
+Avoid making reminders dependent only on whether an expense was entered that day.
+
+---
+
+## 13. Recommended technology
+
+### Frontend
+
+- React
+- TypeScript
+- Vite
+- Tailwind CSS
+- TanStack Query
+- React Hook Form
+- Zod
+- Recharts
+
+### Backend
+
+- NestJS
+- TypeScript
+- REST API
+- JWT auth
+- Zod or class-validator for request validation
+
+### Database
+
+- PostgreSQL
+- Prisma ORM
+
+### Local development
+
+- Docker
+- Docker Compose
+
+### Testing
+
+- Jest / Vitest
+- Supertest for API tests
+
+### CI
+
+- GitHub Actions
+
+### Deployment
+
+No Kubernetes.
+
+Use the existing Cloudflare account for:
+
+- frontend on Cloudflare Pages
+- DNS/domain
+- HTTPS/CDN
+
+For the NestJS API, use a standard Node-compatible hosting platform rather than forcing NestJS into Cloudflare Workers.
+
+Use managed PostgreSQL for production.
+
+Cloudflare R2 can be added later if receipt/file storage is needed.
+
+---
+
+## 14. Proposed repository structure
+
+```text
+expense-tracker/
+├── apps/
+│   ├── web/
+│   │   └── React frontend
+│   └── api/
+│       └── NestJS backend
+├── packages/
+│   ├── types/
+│   ├── validation/
+│   └── utils/
+├── db/
+│   ├── schema.sql
+│   └── README.md
+├── docs/
+│   ├── architecture.md
+│   └── gmail-import.md
+├── docker-compose.yml
+├── .env.example
+├── README.md
+└── PLAN.md
+```
+
+---
+
+## 15. Proposed database model
+
+Main entities:
+
+- users
+- transactions
+- categories
+- subcategories
+- tags
+- transaction_tags
+- accounts
+- friends
+- transaction_splits
+- settlements
+- merchant_rules
+- imported_messages
+- reminder_preferences
+
+### Key relationships
+
+User
+- has many transactions
+- has many categories
+- has many subcategories
+- has many tags
+- has many accounts
+- has many friends
+- has many merchant rules
+
+Category
+- belongs to user
+- has many subcategories
+
+Transaction
+- belongs to user
+- optionally belongs to category/subcategory/account
+- has many tags
+- may have split records
+- may originate from an imported email
+
+Friend
+- belongs to user
+- participates in splits and settlements
+
+Imported message
+- belongs to user
+- stores provider/message ID
+- links to created transaction
+- supports deduplication
+
+---
+
+## 16. Important accounting rules
+
+These rules should be implemented centrally and covered by tests.
+
+1. A transfer between the user's own accounts is not an expense.
+2. A friend repayment is not income.
+3. A refund should reduce/reverse expense impact where applicable.
+4. A shared bill paid entirely by the user must count only the user's split as personal expense.
+5. Money owed by friends is a receivable, not spending.
+6. Money the user owes friends is a payable.
+7. Investments should be tracked separately from consumption expenses.
+8. Imported email duplicates must not create duplicate transactions.
+9. Archived categories must remain attached to historical transactions.
+10. Deleting/archiving categories must not destroy transaction history.
+
+---
+
+## 17. MVP roadmap
+
+### Phase 1 — Foundation
+
+- [ ] Create monorepo.
+- [ ] React frontend.
+- [ ] NestJS API.
+- [ ] PostgreSQL + Prisma.
+- [ ] Docker Compose.
+- [ ] Register/login/JWT.
+- [ ] Basic account settings.
+
+### Phase 2 — Personal finance
+
+- [ ] Income.
+- [ ] Manual transactions.
+- [ ] Custom categories.
+- [ ] Subcategories.
+- [ ] Tags.
+- [ ] Payment accounts.
+- [ ] Transaction list/search/filter.
+- [ ] Monthly dashboard.
+
+### Phase 3 — Friend expenses
+
+- [ ] Friends.
+- [ ] Split transactions.
+- [ ] Equal split.
+- [ ] Exact amount split.
+- [ ] Percentage/share split.
+- [ ] Friend balances.
+- [ ] Settlements.
+- [ ] Friend transaction history.
+
+### Phase 4 — Gmail automation
+
+- [ ] Gmail OAuth.
+- [ ] Read-only integration.
+- [ ] Email sender/template detection.
+- [ ] Transaction extraction.
+- [ ] Deduplication.
+- [ ] Merchant rules.
+- [ ] Auto-categorization.
+- [ ] Review Inbox.
+- [ ] Bulk approval.
+
+### Phase 5 — Analytics and quality-of-life
+
+- [ ] Category/subcategory limits.
+- [ ] Analytics.
+- [ ] Savings rate.
+- [ ] JSON/CSV/Excel exports.
+- [ ] Reminders.
+- [ ] Recurring salary.
+- [ ] Recurring transactions.
+
+### Phase 6 — Deployment
+
+- [ ] Cloudflare Pages frontend deployment.
+- [ ] API deployment.
+- [ ] Managed PostgreSQL.
+- [ ] Cloudflare DNS/HTTPS.
+- [ ] GitHub Actions CI.
+- [ ] Production environment configuration.
+
+---
+
+## 18. MVP screens
+
+- Login / Register
+- Dashboard
+- Transactions
+- Add Transaction
+- Review Inbox
+- Categories
+- Subcategories
+- Tags
+- Accounts
+- Friends
+- Friend Detail
+- Settle Up
+- Analytics
+- Rules
+- Import/Connections
+- Settings
+
+---
+
+## 19. Verification checklist
+
+### Transactions
+
+- [ ] Income affects income total.
+- [ ] Expense affects spending total.
+- [ ] Investment remains separate from personal spending.
+- [ ] Transfer does not affect income/expense totals.
+- [ ] Refund behaves correctly.
+- [ ] Filters produce correct totals.
+
+### Categories
+
+- [ ] User can create/edit/archive categories.
+- [ ] User can create/edit/archive subcategories.
+- [ ] Subcategory automatically identifies parent category.
+- [ ] Historical transactions remain valid after category archive.
+
+### Friends
+
+- [ ] Equal split calculates correctly.
+- [ ] Exact split calculates correctly.
+- [ ] Percentage split calculates correctly.
+- [ ] My personal share is reported correctly.
+- [ ] Receivables/payables are correct.
+- [ ] Settlement reduces balance and is not treated as income/expense.
+
+### Gmail import
+
+- [ ] OAuth uses minimum required access.
+- [ ] Supported messages parse correctly.
+- [ ] Duplicate emails do not create duplicate transactions.
+- [ ] Categorization rules apply.
+- [ ] Correcting a category can create/update a merchant rule.
+- [ ] Pending imports appear in Review Inbox.
+- [ ] Approval moves transaction into normal reporting.
+
+### Dashboard
+
+- [ ] Income total correct.
+- [ ] Actual expense total correct.
+- [ ] Investment total correct.
+- [ ] Friend balance correct.
+- [ ] Savings and savings rate correct.
+- [ ] Pending review count correct.
+
+---
+
+## 20. Out of scope for the initial implementation
+
+Keep the first version focused.
+
+Not required initially:
+
+- Kubernetes
+- direct bank credential storage
+- full banking/open-banking integration
+- native mobile app
+- complex AI assistant
+- receipt OCR
+- multi-currency accounting
+- group-trip accounting beyond normal friend splits
+
+These can be reconsidered only after the core app is reliable.
