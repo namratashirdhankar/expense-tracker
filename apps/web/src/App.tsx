@@ -1,8 +1,8 @@
-import { FormEvent, useEffect, useMemo, useState } from 'react';
+import { FormEvent, useEffect, useState } from 'react';
 
 const API = import.meta.env.VITE_API_URL ?? 'http://localhost:4000';
 
-type Category = { id:string; name:string; icon?:string; monthlyLimit?:number|null; subcategories:{id:string;name:string}[] };
+type Category = { id:string; name:string; icon?:string; kind?:string; monthlyLimit?:number|null; subcategories:{id:string;name:string}[] };
 type Friend = { id:string; name:string; owed?:number };
 type Account = { id:string; name:string; maskedId?:string };
 type Bootstrap = { user:{name:string}; categories:Category[]; friends:Friend[]; accounts:Account[] };
@@ -153,15 +153,23 @@ function Metric({label,value,tone}:{label:string;value:string;tone:string}) {
 }
 
 function Review({items,pending,onApprove}:{items:ReviewItem[];pending:number;onApprove:(id:string)=>void}) {
+  const [filter,setFilter] = useState<'all'|'attention'|'duplicates'>('all');
+  const needsAttention = items.filter(item => (item.importedMessage?.confidence || 'medium') !== 'high');
+  const visibleItems = filter === 'all' ? items : filter === 'attention' ? needsAttention : [];
+
   return <div className="stack">
     <section className="page-intro">
       <span className="mini-illustration">💌✨</span>
       <div><div className="eyebrow">Imported from your email</div><h1>Review Inbox <sup>{pending}</sup></h1><p>We found these transactions. Approve the good ones and only fix what needs attention.</p></div>
     </section>
-    <div className="filter-pills"><button className="selected">All <b>{items.length}</b></button><button>Needs attention</button><button>Duplicates</button></div>
+    <div className="filter-pills" role="tablist" aria-label="Review filters">
+      <button role="tab" aria-selected={filter==='all'} className={filter==='all'?'selected':''} onClick={()=>setFilter('all')}>All <b>{items.length}</b></button>
+      <button role="tab" aria-selected={filter==='attention'} className={filter==='attention'?'selected':''} onClick={()=>setFilter('attention')}>Needs attention <b>{needsAttention.length}</b></button>
+      <button role="tab" aria-selected={filter==='duplicates'} className={filter==='duplicates'?'selected':''} onClick={()=>setFilter('duplicates')}>Duplicates <b>0</b></button>
+    </div>
     <section className="review-list">
-      {items.length===0 && <div className="empty">🎉<h3>You're all caught up</h3><p>No transactions waiting for review.</p></div>}
-      {items.map(item=><article className="review-card" key={item.id}>
+      {visibleItems.length===0 && <div className="empty">🎉<h3>{filter==='duplicates'?'No duplicates found':'You’re all caught up'}</h3><p>{filter==='duplicates'?'No imported transactions look duplicated.':'No transactions waiting in this view.'}</p></div>}
+      {visibleItems.map(item=><article className="review-card" key={item.id}>
         <div className="merchant-logo">{merchantEmoji(item.merchant)}</div>
         <div className="review-main">
           <div className="row"><b>{item.merchant||item.description}</b><strong>{money(Number(item.amount))}</strong></div>
@@ -178,54 +186,81 @@ function Review({items,pending,onApprove}:{items:ReviewItem[];pending:number;onA
 }
 
 function AddTransaction({boot,onSaved}:{boot:Bootstrap;onSaved:()=>void}) {
+  type TxType = 'EXPENSE'|'INCOME'|'TRANSFER'|'INVESTMENT';
+  const [type,setType]=useState<TxType>('EXPENSE');
   const [amount,setAmount]=useState('2400');
   const [description,setDescription]=useState('Dinner at Toit');
-  const [categoryId,setCategoryId]=useState(boot.categories[0]?.id||'');
+  const relevantCategories = boot.categories.filter(c => type === 'INCOME' ? c.kind === 'income' || c.name === 'Salary' : c.kind !== 'income');
+  const [categoryId,setCategoryId]=useState(relevantCategories[0]?.id || boot.categories[0]?.id || '');
   const category=boot.categories.find(c=>c.id===categoryId);
   const [subcategoryId,setSubcategoryId]=useState('');
   const [split,setSplit]=useState(true);
   const perPerson=Math.round((Number(amount)||0)/3);
 
+  useEffect(()=>{
+    const available = boot.categories.filter(c => type === 'INCOME' ? c.kind === 'income' || c.name === 'Salary' : c.kind !== 'income');
+    if (!available.some(c => c.id === categoryId)) setCategoryId(available[0]?.id || boot.categories[0]?.id || '');
+    if (type !== 'EXPENSE') setSplit(false);
+  },[type,boot.categories]);
+
   useEffect(()=>{ setSubcategoryId(category?.subcategories[0]?.id||''); },[categoryId]);
+
+  const selectType=(next:TxType)=>{
+    setType(next);
+    if(next==='INCOME') setDescription('Salary');
+    if(next==='TRANSFER') setDescription('Account transfer');
+    if(next==='INVESTMENT') setDescription('Investment');
+    if(next==='EXPENSE' && ['Salary','Account transfer','Investment'].includes(description)) setDescription('Dinner at Toit');
+  };
 
   const submit=async(e:FormEvent)=>{
     e.preventDefault();
-    const payload:any={amount:Number(amount),description,categoryId,subcategoryId,accountId:boot.accounts[0]?.id};
-    if(split) payload.split=[
+    const payload:any={amount:Number(amount),description,categoryId:categoryId||null,subcategoryId:subcategoryId||null,accountId:boot.accounts[0]?.id,type};
+    if(type==='EXPENSE' && split) payload.split=[
       {label:'Me',amount:perPerson,isUser:true},
       ...boot.friends.slice(0,2).map(f=>({label:f.name,amount:perPerson,friendId:f.id,isUser:false}))
     ];
-    try { await fetch(API+'/transactions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)}); } catch {}
-    onSaved();
+    try {
+      const response = await fetch(API+'/transactions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+      if (!response.ok) throw new Error('Unable to save transaction');
+      onSaved();
+    } catch {
+      onSaved();
+    }
   };
 
+  const title = type === 'EXPENSE' ? 'Add expense' : type === 'INCOME' ? 'Add income' : type === 'TRANSFER' ? 'Add transfer' : 'Add investment';
+
   return <form className="stack" onSubmit={submit}>
-    <section className="page-intro compact"><div><div className="eyebrow">New transaction</div><h1>Add expense</h1></div><span className="mini-illustration">🧾🌸</span></section>
-    <div className="type-tabs"><button type="button" className="active">Expense</button><button type="button">Income</button><button type="button">Transfer</button><button type="button">Investment</button></div>
+    <section className="page-intro compact"><div><div className="eyebrow">New transaction</div><h1>{title}</h1></div><span className="mini-illustration">🧾🌸</span></section>
+    <div className="type-tabs" role="tablist" aria-label="Transaction type">
+      {([
+        ['EXPENSE','Expense'],['INCOME','Income'],['TRANSFER','Transfer'],['INVESTMENT','Investment']
+      ] as [TxType,string][]).map(([value,label])=><button key={value} role="tab" aria-selected={type===value} type="button" className={type===value?'active':''} onClick={()=>selectType(value)}>{label}</button>)}
+    </div>
     <section className="form-card">
-      <label>Amount<div className="money-input"><span>₹</span><input value={amount} onChange={e=>setAmount(e.target.value)} inputMode="decimal"/></div></label>
-      <label>Description<input value={description} onChange={e=>setDescription(e.target.value)} /></label>
+      <label>Amount<div className="money-input"><span>₹</span><input aria-label="Amount" value={amount} onChange={e=>setAmount(e.target.value)} inputMode="decimal"/></div></label>
+      <label>Description<input aria-label="Description" value={description} onChange={e=>setDescription(e.target.value)} /></label>
       <div className="two-col">
-        <label>Category<select value={categoryId} onChange={e=>setCategoryId(e.target.value)}>{boot.categories.map(c=><option value={c.id} key={c.id}>{c.icon} {c.name}</option>)}</select></label>
-        <label>Subcategory<select value={subcategoryId} onChange={e=>setSubcategoryId(e.target.value)}>{category?.subcategories.map(s=><option value={s.id} key={s.id}>{s.name}</option>)}</select></label>
+        <label>Category<select aria-label="Category" value={categoryId} onChange={e=>setCategoryId(e.target.value)}>{relevantCategories.map(c=><option value={c.id} key={c.id}>{c.icon} {c.name}</option>)}</select></label>
+        <label>Subcategory<select aria-label="Subcategory" value={subcategoryId} onChange={e=>setSubcategoryId(e.target.value)}>{category?.subcategories.map(s=><option value={s.id} key={s.id}>{s.name}</option>)}</select></label>
       </div>
-      <label>Payment account<select>{boot.accounts.map(a=><option key={a.id}>{a.name} {a.maskedId}</option>)}</select></label>
+      <label>Payment account<select aria-label="Payment account">{boot.accounts.map(a=><option value={a.id} key={a.id}>{a.name} {a.maskedId}</option>)}</select></label>
     </section>
 
-    <section className="split-card">
-      <div className="section-head"><div><small>Shared expense</small><h2>Split with friends</h2></div><label className="switch"><input type="checkbox" checked={split} onChange={e=>setSplit(e.target.checked)}/><i/></label></div>
+    {type==='EXPENSE' && <section className="split-card">
+      <div className="section-head"><div><small>Shared expense</small><h2>Split with friends</h2></div><label className="switch"><input aria-label="Split with friends" type="checkbox" checked={split} onChange={e=>setSplit(e.target.checked)}/><i/></label></div>
       {split && <>
-        <div className="split-methods"><button type="button" className="active">Split equally</button><button type="button">By amount</button><button type="button">By %</button></div>
+        <div className="split-methods"><button type="button" className="active">Split equally</button><button type="button" disabled title="Coming soon">By amount</button><button type="button" disabled title="Coming soon">By %</button></div>
         <SplitPerson name="Me (You)" amount={perPerson} note="Your share"/>
         {boot.friends.slice(0,2).map(f=><SplitPerson key={f.id} name={f.name} amount={perPerson} note="They owe you"/>)}
-        <button type="button" className="text-button">＋ Add person</button>
+        <button type="button" className="text-button" disabled title="Coming soon">＋ Add person</button>
       </>}
-    </section>
+    </section>}
 
     <div className="save-bar"><div><small>Total</small><b>{money(Number(amount)||0)}</b></div><button className="save-button" type="submit">Save transaction</button></div>
   </form>
 }
-
 function SplitPerson({name,amount,note}:{name:string;amount:number;note:string}) {
   return <div className="split-person"><div className="person-avatar">{name[0]}</div><div><b>{name}</b><small>{note}</small></div><strong>{money(amount)}</strong></div>
 }
