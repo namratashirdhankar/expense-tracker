@@ -1,0 +1,12 @@
+{
+  "name": "expensepilot",
+  "private": true,
+  "workspaces": ["apps/web", "apps/api"],
+  "scripts": {
+    "dev:web": "npm --workspace apps/web run dev",
+    "dev:api": "npm --workspace apps/api run start:dev",
+    "build": "npm --workspace apps/api run build && npm --workspace apps/web run build",
+    "db:push": "npm --workspace apps/api run db:push",
+    "db:seed": "npm --workspace apps/api run db:seed"
+  }
+}
