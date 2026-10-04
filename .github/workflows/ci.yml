@@ -43,6 +43,9 @@ jobs:
       - name: Generate Prisma client
         run: npm --workspace apps/api run prisma:generate
 
+      - name: Run frontend interaction tests
+        run: npm --workspace apps/web run test
+
       - name: Build backend and frontend
         run: npm run build
 
