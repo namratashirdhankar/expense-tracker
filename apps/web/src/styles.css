@@ -37,3 +37,399 @@ button{cursor:pointer}
 .bottom-nav{position:fixed;z-index:30;bottom:12px;left:50%;transform:translateX(-50%);width:min(calc(100% - 24px),496px);height:75px;border-radius:28px;background:rgba(255,255,255,.96);backdrop-filter:blur(14px);display:grid;grid-template-columns:1fr 1fr 68px 1fr 1fr;align-items:center;padding:7px 8px;box-shadow:0 16px 48px rgba(39,47,37,.18);border:1px solid #efe7dc}.nav-item{border:0;background:transparent;color:#79847f;display:grid;gap:3px;place-items:center}.nav-item.active{color:#0e634e}.nav-icon{font-size:21px;line-height:1;position:relative}.nav-icon b{position:absolute;top:-8px;right:-12px;background:#ee6572;color:white;font-size:8px;border-radius:99px;padding:3px 5px}.nav-item small{font-size:9px}.fab{width:58px;height:58px;border:0;border-radius:50%;background:#0b5b48;color:white;font-size:30px;box-shadow:0 10px 22px #0b5b4855;transform:translateY(-15px)}.demo-pill{position:fixed;top:72px;left:50%;transform:translateX(-50%);z-index:50;background:#2e3431;color:white;border-radius:99px;padding:7px 12px;font-size:9px;box-shadow:0 8px 20px #0003}
 @keyframes pop{from{transform:scale(.98);opacity:.4}to{transform:scale(1);opacity:1}}
 @media(min-width:700px){body{padding:18px 0}.app-shell{min-height:calc(100vh - 36px);border-radius:38px}.bottom-nav{bottom:24px}.brandbar{border-radius:38px 38px 0 0}}
+
+
+/* Maeve-inspired playful brand theme */
+:root{
+  --green:#164b3c;
+  --green-2:#1e745c;
+  --cream:#fff7e8;
+  --pink:#ff96b3;
+  --hot-pink:#f15b86;
+  --yellow:#ffd84c;
+  --orange:#ff8a53;
+  --mint:#bdeed4;
+  --lavender:#c8b7ff;
+  --sky:#a9def7;
+  --ink:#1d372f;
+  --muted:#6b776f;
+}
+
+body{
+  background:
+    radial-gradient(circle at 14% 7%,#ff9fb7 0 7%,transparent 7.5%),
+    radial-gradient(circle at 82% 2%,#ffd64a 0 10%,transparent 10.5%),
+    radial-gradient(circle at 92% 38%,#c5b5ff 0 7%,transparent 7.5%),
+    #f7efd9;
+}
+
+.app-shell{
+  background:var(--cream);
+  border:3px solid #203c34;
+  box-shadow:10px 12px 0 #203c34;
+}
+
+.brandbar{
+  background:#fff7e8f2;
+  border-bottom:2px solid #203c34;
+  padding-top:18px;
+}
+
+.brand{
+  font-size:29px;
+  letter-spacing:-.04em;
+}
+
+.brand span{
+  color:#ef5c7e;
+  text-shadow:2px 2px 0 #ffd84c;
+}
+
+.tagline{
+  color:#203c34;
+  font-weight:700;
+}
+
+.avatar{
+  background:#ffd84c;
+  color:#203c34;
+  border:2px solid #203c34;
+  box-shadow:4px 4px 0 #203c34;
+}
+
+.hero{
+  min-height:238px;
+  background:#ff93ae;
+  border:3px solid #203c34;
+  border-radius:32px;
+  box-shadow:7px 8px 0 #203c34;
+  overflow:visible;
+}
+
+.hero:before{
+  content:'GOOD MONEY\A GOOD MOOD';
+  white-space:pre;
+  position:absolute;
+  right:18px;
+  top:18px;
+  background:#ffd84c;
+  border:2px solid #203c34;
+  border-radius:50% 48% 52% 44%;
+  width:108px;
+  height:88px;
+  display:grid;
+  place-items:center;
+  text-align:center;
+  font-weight:900;
+  font-size:11px;
+  line-height:1.05;
+  transform:rotate(7deg);
+  z-index:3;
+}
+
+.hero:after{
+  right:-22px;
+  bottom:-20px;
+  width:185px;
+  height:115px;
+  background:#7bd5ae;
+  border:3px solid #203c34;
+  border-radius:60% 40% 25% 75%;
+  transform:rotate(-6deg);
+}
+
+.hero h1{
+  max-width:270px;
+  font-size:43px;
+  letter-spacing:-.03em;
+}
+
+.hero h1 em{
+  color:#203c34;
+  background:#ffd84c;
+  padding:0 7px 3px;
+  box-decoration-break:clone;
+  -webkit-box-decoration-break:clone;
+}
+
+.hero p{
+  color:#203c34;
+  font-weight:600;
+}
+
+.hero-art{
+  right:20px;
+  bottom:-2px;
+  font-size:60px;
+  filter:drop-shadow(3px 3px 0 #203c34);
+}
+
+.eyebrow{
+  color:#203c34;
+  font-weight:900;
+}
+
+.month-card,.form-card,.split-card,.friend-list,.category-list{
+  border:2px solid #203c34;
+  box-shadow:5px 6px 0 #203c34;
+  border-radius:25px;
+}
+
+.month-card{
+  background:#fffdf5;
+}
+
+.metric{
+  border:2px solid #203c34;
+  border-radius:17px;
+}
+
+.metric.mint{background:#bdeed4}
+.metric.pink{background:#ffcad8}
+.metric.yellow{background:#ffe987}
+
+.metric b{
+  color:#203c34;
+}
+
+.budget{
+  background:#174b3b;
+  border:2px solid #203c34;
+  box-shadow:4px 4px 0 #ffd84c;
+}
+
+.budget-note{
+  background:#ffd84c;
+  border:2px solid #203c34;
+  color:#203c34;
+  font-weight:800;
+}
+
+.section-title h2{
+  font-size:23px;
+}
+
+.section-title span{
+  color:#e64f79;
+}
+
+.cat-card{
+  border:2px solid #203c34;
+  box-shadow:4px 4px 0 #203c34;
+  border-radius:18px;
+}
+
+.cat-card:nth-child(1){background:#ffe38a}
+.cat-card:nth-child(2){background:#aee9ce}
+.cat-card:nth-child(3){background:#cbbcff}
+.cat-card:nth-child(4){background:#acdff2}
+
+.cat-icon{
+  border:2px solid #203c34;
+  background:white;
+  border-radius:50%;
+}
+
+.quick-card{
+  border:2px solid #203c34;
+  box-shadow:4px 4px 0 #203c34;
+  background:#ffb3c7;
+}
+
+.quick-card.green{
+  background:#aee9ce;
+}
+
+.quick-card i{
+  background:#ffd84c;
+  border:2px solid #203c34;
+  width:28px;
+  height:28px;
+  border-radius:50%;
+  display:grid;
+  place-items:center;
+}
+
+.friend-summary{
+  border:2px solid #203c34;
+  box-shadow:4px 4px 0 #203c34;
+  background:#ffe985;
+}
+
+.page-intro{
+  background:#c9b9ff;
+  border:3px solid #203c34;
+  box-shadow:6px 7px 0 #203c34;
+  border-radius:30px;
+}
+
+.page-intro p,.friends-hero p{
+  color:#203c34;
+  font-weight:600;
+}
+
+.page-intro h1 sup{
+  background:#ffd84c;
+  color:#203c34;
+  border:2px solid #203c34;
+}
+
+.filter-pills button,.type-tabs button,.split-methods button{
+  border:2px solid #203c34;
+  background:#fffdf5;
+  color:#203c34;
+  font-weight:800;
+}
+
+.filter-pills .selected,.type-tabs .active,.split-methods .active{
+  background:#ffd84c;
+  color:#203c34;
+}
+
+.review-card{
+  border:2px solid #203c34;
+  box-shadow:4px 4px 0 #203c34;
+  border-radius:20px;
+}
+
+.review-card:nth-child(4n+1) .merchant-logo{background:#ffe083}
+.review-card:nth-child(4n+2) .merchant-logo{background:#cbbcff}
+.review-card:nth-child(4n+3) .merchant-logo{background:#aee9ce}
+.review-card:nth-child(4n+4) .merchant-logo{background:#ffafc2}
+
+.merchant-logo{
+  border:2px solid #203c34;
+}
+
+.confidence{
+  border:1.5px solid #203c34;
+  background:#bcefd3;
+  color:#203c34;
+  font-weight:800;
+}
+
+.suggestion{
+  background:#d5caff;
+  color:#203c34;
+  border:1.5px solid #203c34;
+  font-weight:700;
+}
+
+.approve{
+  background:#174b3b;
+  border:2px solid #203c34;
+  box-shadow:2px 2px 0 #ffd84c;
+}
+
+.form-card input,.form-card select,.money-input{
+  border:2px solid #203c34;
+  background:#fffdf5;
+}
+
+.money-input input{
+  border:0;
+}
+
+.save-bar{
+  background:#ff8c5c;
+  border:2px solid #203c34;
+  box-shadow:5px 6px 0 #203c34;
+}
+
+.save-bar small{
+  color:#203c34;
+  font-weight:700;
+}
+
+.save-bar b{
+  color:#203c34;
+}
+
+.save-button,.primary-wide{
+  background:#174b3b;
+  border:2px solid #203c34;
+  box-shadow:3px 3px 0 #ffd84c;
+}
+
+.save-bar .save-button{
+  background:#ffd84c;
+  border:2px solid #203c34;
+  box-shadow:3px 3px 0 #203c34;
+}
+
+.friends-hero{
+  background:#ffd84c;
+  border:3px solid #203c34;
+  box-shadow:6px 7px 0 #203c34;
+}
+
+.friends-hero:after{
+  content:'';
+  position:absolute;
+  width:150px;
+  height:150px;
+  background:#ff9db8;
+  border:3px solid #203c34;
+  border-radius:44% 56% 58% 42%;
+  right:-45px;
+  bottom:-55px;
+  transform:rotate(20deg);
+}
+
+.friends-art{
+  position:relative;
+  z-index:2;
+  filter:drop-shadow(3px 3px 0 #203c34);
+}
+
+.friend-list article button{
+  background:#174b3b;
+  border:2px solid #203c34;
+  box-shadow:2px 2px 0 #ffd84c;
+}
+
+.person-avatar{
+  border:2px solid #203c34;
+}
+
+.quote-card{
+  background:#c9b9ff;
+  color:#203c34;
+  border:3px solid #203c34;
+  box-shadow:5px 6px 0 #203c34;
+}
+
+.category-list article{
+  padding-left:4px;
+  padding-right:4px;
+}
+
+.bottom-nav{
+  border:2px solid #203c34;
+  box-shadow:5px 6px 0 #203c34;
+  background:#fffdf5;
+}
+
+.fab{
+  background:#ef5c7e;
+  border:2px solid #203c34;
+  box-shadow:4px 4px 0 #203c34;
+}
+
+.nav-item.active{
+  color:#e84f77;
+}
+
+.demo-pill{
+  background:#ffd84c;
+  color:#203c34;
+  border:2px solid #203c34;
+  box-shadow:3px 3px 0 #203c34;
+  font-weight:800;
+}
+
+@media(max-width:380px){
+  .hero h1{font-size:36px}
+  .hero:before{width:92px;height:76px;font-size:9px}
+  .metric b{font-size:14px}
+}
