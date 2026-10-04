@@ -71,6 +71,22 @@ jobs:
       - name: Run API smoke tests
         run: node scripts/smoke-test.mjs
 
+      - name: Start built frontend
+        run: |
+          npm --workspace apps/web run preview -- --host 127.0.0.1 --port 5173 > /tmp/expensepilot-web.log 2>&1 &
+          echo $! > /tmp/expensepilot-web.pid
+
+      - name: Verify frontend is served
+        run: |
+          for i in {1..20}; do
+            if curl -fsS http://127.0.0.1:5173 | grep -q "ExpensePilot"; then
+              exit 0
+            fi
+            sleep 1
+          done
+          cat /tmp/expensepilot-web.log
+          exit 1
+
       - name: Print API logs on failure
         if: failure()
         run: cat /tmp/expensepilot-api.log || true
