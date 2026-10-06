@@ -25,10 +25,15 @@ assert(bootstrap.user?.name, 'Bootstrap user is missing');
 assert(Array.isArray(bootstrap.categories) && bootstrap.categories.length > 0, 'Seeded categories are missing');
 assert(Array.isArray(bootstrap.friends) && bootstrap.friends.length >= 4, 'Seeded friends are missing');
 assert(Array.isArray(bootstrap.accounts) && bootstrap.accounts.length > 0, 'Seeded payment account is missing');
+assert(
+  bootstrap.friends.reduce((sum, friend) => sum + Number(friend.owed || 0), 0) === 1600,
+  'Bootstrap friend balances should total 1600 from seeded split data',
+);
 
 const dashboard = await request('/dashboard');
 assert(Number(dashboard.income) === 203000, 'Salary total is incorrect');
 assert(Number(dashboard.receivable) === 1600, 'Friend receivable should be 1600 for seeded split');
+assert(Number(dashboard.payable) === 0, 'Payable must not contain placeholder data');
 assert(Number(dashboard.expenses) >= 800, 'Personal expense calculation is incorrect');
 
 let review = await request('/review');
@@ -80,5 +85,9 @@ assert(transactions.some((t) => t.description === 'Smoke Test Dinner'), 'Created
 
 const friends = await request('/friends');
 assert(Array.isArray(friends) && friends.length >= 4, 'Friend list endpoint failed');
+assert(
+  friends.reduce((sum, friend) => sum + Number(friend.owed || 0), 0) === 2600,
+  'Friend balances were not updated after creating a split transaction',
+);
 
 console.log('ExpensePilot smoke tests passed');
