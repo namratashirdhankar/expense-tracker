@@ -6,6 +6,8 @@
     "dev:web": "npm --workspace apps/web run dev",
     "dev:api": "npm --workspace apps/api run start:dev",
     "build": "npm --workspace apps/api run build && npm --workspace apps/web run build",
+    "build:web": "npm --workspace apps/web run build",
+    "deploy:web:cloudflare": "npm run build:web && npx wrangler pages deploy apps/web/dist --project-name=expensepilot",
     "db:push": "npm --workspace apps/api run db:push",
     "db:seed": "npm --workspace apps/api run db:seed"
   }
