@@ -9,7 +9,7 @@ test('working daily-use flow persists through the real API and database', async 
 
   await nav.getByRole('button', { name: /Transactions/i }).click();
   await expect(page.getByRole('heading', { name: 'Transactions' })).toBeVisible();
-  await expect(page.locator('.transaction-card')).toHaveCountGreaterThan(0);
+  expect(await page.locator('.transaction-card').count()).toBeGreaterThan(0);
 
   const transactionFilters = page.getByRole('tablist', { name: 'Transaction filters' });
   await transactionFilters.getByRole('tab', { name: 'Income' }).click();
