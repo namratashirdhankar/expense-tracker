@@ -8,34 +8,65 @@ ExpensePilot currently uses:
 
 The NestJS API is not being deployed to Cloudflare Workers in the current architecture. The frontend needs a public HTTPS API URL before it can be used outside your laptop.
 
-## Recommended Cloudflare Pages setup
+## Automatic deployment pipeline
 
-In Cloudflare Dashboard:
+The main GitHub Actions workflow now handles deployment automatically.
 
-1. Open **Workers & Pages**.
-2. Choose **Create application -> Pages -> Import an existing Git repository**.
-3. Select `namratashirdhankar/expense-tracker`.
-4. Configure:
-
-| Setting | Value |
-| --- | --- |
-| Production branch | `main` |
-| Root directory | leave blank / repository root |
-| Build command | `npm --workspace apps/web run build` |
-| Build output directory | `apps/web/dist` |
-| Node.js version | `22` |
-
-5. Add the production environment variable:
+Pipeline:
 
 ```text
-VITE_API_URL=https://YOUR-PUBLIC-API-DOMAIN
+Pull request
+  -> frontend interaction tests
+  -> backend + frontend build
+  -> PostgreSQL schema + seed
+  -> API smoke tests
+  -> Chromium end-to-end tests
+
+Push/merge to main
+  -> run the same full test suite
+  -> only if all tests pass
+  -> build frontend with production VITE_API_URL
+  -> deploy apps/web/dist to Cloudflare Pages
 ```
 
-6. Deploy.
+The Cloudflare deploy job never runs for pull requests. It runs only after a successful `main` build.
 
-Cloudflare will publish the frontend on an `*.pages.dev` domain and redeploy when `main` changes.
+### Required GitHub repository secrets
 
-## Deploy from your terminal with Wrangler
+Open:
+
+**GitHub repository -> Settings -> Secrets and variables -> Actions -> New repository secret**
+
+Add these three secrets:
+
+| Secret | Value |
+| --- | --- |
+| `CLOUDFLARE_API_TOKEN` | Cloudflare API token with permission to deploy Pages |
+| `CLOUDFLARE_ACCOUNT_ID` | Your Cloudflare account ID |
+| `VITE_API_URL` | Public HTTPS URL of the deployed NestJS API |
+
+The workflow intentionally fails with a clear message when any of these values is missing instead of deploying a broken frontend.
+
+## One-time Cloudflare Pages project setup
+
+Create a Pages project named `expensepilot` once before the first pipeline deployment.
+
+Using Wrangler:
+
+```bash
+npx wrangler login
+npx wrangler pages project create expensepilot --production-branch main
+```
+
+After the project exists, GitHub Actions deploys to it automatically with:
+
+```text
+pages deploy apps/web/dist --project-name=expensepilot --branch=main
+```
+
+Do not also enable Cloudflare's Git-based automatic production deployment for the same project unless you intentionally want two independent deployment mechanisms. The GitHub Actions pipeline is the deployment source of truth.
+
+## Manual deployment fallback
 
 After logging in to Cloudflare:
 
