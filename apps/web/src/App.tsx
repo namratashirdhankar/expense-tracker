@@ -83,6 +83,15 @@ function App() {
     }
   };
 
+  const categoryCreated = (category:Category) => {
+    setBoot(current => ({
+      ...current,
+      categories: [...current.categories.filter(item => item.id !== category.id), category]
+        .sort((a,b) => a.name.localeCompare(b.name)),
+    }));
+    void refresh();
+  };
+
   return (
     <div className="app-shell">
       <div className="blob blob-a" /><div className="blob blob-b" /><div className="blob blob-c" />
@@ -97,7 +106,7 @@ function App() {
         {tab === 'review' && <Review items={review} pending={dashboard.pending} onApprove={approve} />}
         {tab === 'add' && <AddTransaction boot={boot} onSaved={async()=>{await refresh();setTab('transactions')}} />}
         {tab === 'friends' && <Friends friends={boot.friends} receivable={dashboard.receivable} payable={dashboard.payable} />}
-        {tab === 'categories' && <Categories categories={boot.categories} onCreated={refresh} />}
+        {tab === 'categories' && <Categories categories={boot.categories} onCreated={categoryCreated} />}
       </main>
 
       <nav className="bottom-nav six-nav">
@@ -270,10 +279,38 @@ function Friends({friends,receivable,payable}:{friends:Friend[];receivable:numbe
   return <div className="stack"><section className="friends-hero"><div><div className="eyebrow">Good friends share expenses</div><h1>Friends</h1><p>Keep the fun. Lose the awkward math.</p></div><div className="friends-art">👯‍♀️🥂</div></section><div className="balance-grid"><Metric label="You are owed" value={money(receivable)} tone="mint"/><Metric label="You owe" value={money(payable)} tone="pink"/></div><section className="friend-list">{friends.map((f,i)=><article key={f.id}><div className={'person-avatar shade'+i}>{f.name[0]}</div><div><b>{f.name}</b><small>You are owed <span>{money(Number(f.owed ?? 0))}</span></small></div><button disabled title="Coming soon">Settle up</button></article>)}</section><section className="quote-card">“Money conversations should feel simple, not stressful.” <span>🌷</span></section></div>
 }
 
-function Categories({categories,onCreated}:{categories:Category[];onCreated:()=>void|Promise<void>}) {
-  const [name,setName]=useState(''); const [limit,setLimit]=useState(''); const [open,setOpen]=useState(false); const [error,setError]=useState('');
-  const create=async(e:FormEvent)=>{e.preventDefault();setError('');if(!name.trim())return;try{const response=await fetch(API+'/categories',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:name.trim(),monthlyLimit:limit||null,icon:'✨'})});if(!response.ok)throw new Error();setName('');setLimit('');setOpen(false);await onCreated();}catch{setError('Could not create category.')}};
-  return <div className="stack"><section className="page-intro compact"><div><div className="eyebrow">Make it yours</div><h1>Categories</h1><p>Create the structure that actually matches your life.</p></div><span className="mini-illustration">🌈</span></section><button className="primary-wide" onClick={()=>setOpen(!open)}>＋ Add category</button>{open && <form className="form-card category-form" onSubmit={create}><label>Name<input value={name} onChange={e=>setName(e.target.value)} placeholder="e.g. Family"/></label><label>Monthly limit<input value={limit} onChange={e=>setLimit(e.target.value)} placeholder="Optional"/></label>{error&&<div className="form-error">{error}</div>}<button className="save-button">Create category</button></form>}<section className="category-list">{categories.map(c=><article key={c.id}><div className="cat-icon">{c.icon||'✨'}</div><div><b>{c.name}</b><small>{c.subcategories.length} subcategories {c.monthlyLimit ? '· '+money(Number(c.monthlyLimit))+' limit':''}</small></div><span>›</span></article>)}</section></div>
+function Categories({categories,onCreated}:{categories:Category[];onCreated:(category:Category)=>void|Promise<void>}) {
+  const [name,setName]=useState('');
+  const [limit,setLimit]=useState('');
+  const [open,setOpen]=useState(false);
+  const [error,setError]=useState('');
+  const [saving,setSaving]=useState(false);
+
+  const create=async(e:FormEvent)=>{
+    e.preventDefault();
+    setError('');
+    if(!name.trim()){setError('Enter a category name.');return;}
+    setSaving(true);
+    try{
+      const response=await fetch(API+'/categories',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:name.trim(),monthlyLimit:limit||null,icon:'✨',kind:'expense'})});
+      if(!response.ok){
+        const message = await response.text().catch(()=> '');
+        throw new Error(message || 'Could not create category');
+      }
+      const created = await response.json() as Category;
+      await onCreated(created);
+      setName('');
+      setLimit('');
+      setOpen(false);
+    }catch(error){
+      const text = error instanceof Error ? error.message : '';
+      setError(text.includes('Unique constraint') || text.includes('P2002') ? 'A category with this name already exists.' : 'Could not create category. Please try again.');
+    }finally{
+      setSaving(false);
+    }
+  };
+
+  return <div className="stack"><section className="page-intro compact"><div><div className="eyebrow">Make it yours</div><h1>Categories</h1><p>Create the structure that actually matches your life.</p></div><span className="mini-illustration">🌈</span></section><button className="primary-wide" onClick={()=>setOpen(!open)}>＋ Add category</button>{open && <form className="form-card category-form" onSubmit={create}><label>Name<input value={name} onChange={e=>setName(e.target.value)} placeholder="e.g. Family"/></label><label>Monthly limit<input value={limit} onChange={e=>setLimit(e.target.value)} placeholder="Optional"/></label>{error&&<div className="form-error" role="alert">{error}</div>}<button className="save-button" disabled={saving}>{saving?'Creating…':'Create category'}</button></form>}<section className="category-list">{categories.map(c=><article key={c.id}><div className="cat-icon">{c.icon||'✨'}</div><div><b>{c.name}</b><small>{c.subcategories.length} subcategories {c.monthlyLimit ? '· '+money(Number(c.monthlyLimit))+' limit':''}</small></div><span>›</span></article>)}</section></div>
 }
 
 function titleCase(value:string){ return value.toLowerCase().replaceAll('_',' ').replace(/\b\w/g,c=>c.toUpperCase()); }
