@@ -11,29 +11,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build-and-smoke-test:
+  cloudflare-fullstack-test:
     runs-on: ubuntu-latest
-
-    services:
-      postgres:
-        image: postgres:16-alpine
-        env:
-          POSTGRES_USER: expensepilot
-          POSTGRES_PASSWORD: expensepilot
-          POSTGRES_DB: expensepilot
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U expensepilot -d expensepilot"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-
-    env:
-      DATABASE_URL: postgresql://expensepilot:expensepilot@localhost:5432/expensepilot?schema=public
-      PORT: 4000
-      WEB_ORIGIN: http://localhost:5173
-      VITE_API_URL: http://localhost:4000
 
     steps:
       - uses: actions/checkout@v4
@@ -45,61 +24,51 @@ jobs:
       - name: Install dependencies
         run: npm install
 
-      - name: Generate Prisma client
-        run: npm --workspace apps/api run prisma:generate
-
       - name: Run frontend interaction tests
         run: npm --workspace apps/web run test
 
-      - name: Build backend and frontend
-        run: npm run build
+      - name: Build frontend for same-origin Worker API
+        run: npm run build:web
+        env:
+          VITE_API_URL: ""
 
-      - name: Create database schema
-        run: npm run db:push
+      - name: Validate Worker bundle
+        run: npm run check:worker
 
-      - name: Seed demo data
-        run: npm run db:seed
+      - name: Create local D1 database
+        run: npm run db:d1:local
 
-      - name: Start API
+      - name: Start full Cloudflare app locally
         run: |
-          npm --workspace apps/api run start > /tmp/expensepilot-api.log 2>&1 &
-          echo $! > /tmp/expensepilot-api.pid
+          npx wrangler dev --config wrangler.jsonc --port 8787 > /tmp/expensepilot-worker.log 2>&1 &
+          echo $! > /tmp/expensepilot-worker.pid
 
-      - name: Wait for API
+      - name: Wait for Worker
         run: |
           for i in {1..30}; do
-            if curl -fsS http://localhost:4000/health > /dev/null; then
+            if curl -fsS http://127.0.0.1:8787/health > /dev/null; then
               exit 0
             fi
             sleep 1
           done
-          cat /tmp/expensepilot-api.log
+          cat /tmp/expensepilot-worker.log
           exit 1
 
-      - name: Run API smoke tests
+      - name: Run D1 API smoke tests
         run: node scripts/smoke-test.mjs
+        env:
+          API_BASE_URL: http://127.0.0.1:8787
 
-      - name: Start built frontend
-        run: |
-          npm --workspace apps/web run preview -- --host 127.0.0.1 --port 5173 > /tmp/expensepilot-web.log 2>&1 &
-          echo $! > /tmp/expensepilot-web.pid
-
-      - name: Verify frontend is served
-        run: |
-          for i in {1..20}; do
-            if curl -fsS http://127.0.0.1:5173 | grep -q "ExpensePilot"; then
-              exit 0
-            fi
-            sleep 1
-          done
-          cat /tmp/expensepilot-web.log
-          exit 1
+      - name: Verify frontend is served by Worker
+        run: curl -fsS http://127.0.0.1:8787/ | grep -q "ExpensePilot"
 
       - name: Install Chromium for browser tests
         run: npx playwright install --with-deps chromium
 
-      - name: Run browser end-to-end tests
+      - name: Run full-stack browser tests
         run: npm --workspace apps/web run test:e2e
+        env:
+          E2E_BASE_URL: http://127.0.0.1:8787
 
       - name: Upload browser test report
         if: failure()
@@ -109,27 +78,22 @@ jobs:
           path: apps/web/playwright-report
           if-no-files-found: ignore
 
-      - name: Print service logs on failure
+      - name: Print Worker logs on failure
         if: failure()
-        run: |
-          cat /tmp/expensepilot-api.log || true
-          cat /tmp/expensepilot-web.log || true
+        run: cat /tmp/expensepilot-worker.log || true
 
-  deploy-cloudflare-pages:
-    name: Deploy Cloudflare Pages
-    needs: build-and-smoke-test
+  deploy-cloudflare:
+    name: Deploy full app to Cloudflare
+    needs: cloudflare-fullstack-test
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    environment: production
 
     permissions:
       contents: read
-      deployments: write
 
     env:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-      VITE_API_URL: ${{ secrets.VITE_API_URL }}
 
     steps:
       - uses: actions/checkout@v4
@@ -138,22 +102,21 @@ jobs:
         with:
           node-version: 22
 
-      - name: Validate deployment configuration
+      - name: Validate Cloudflare credentials
         run: |
           test -n "$CLOUDFLARE_API_TOKEN" || (echo "Missing GitHub secret: CLOUDFLARE_API_TOKEN" && exit 1)
           test -n "$CLOUDFLARE_ACCOUNT_ID" || (echo "Missing GitHub secret: CLOUDFLARE_ACCOUNT_ID" && exit 1)
-          test -n "$VITE_API_URL" || (echo "Missing GitHub secret: VITE_API_URL" && exit 1)
 
       - name: Install dependencies
         run: npm install
 
       - name: Build production frontend
         run: npm run build:web
+        env:
+          VITE_API_URL: ""
 
-      - name: Deploy to Cloudflare Pages
-        uses: cloudflare/wrangler-action@v4
-        with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: pages deploy apps/web/dist --project-name=expense-tracker --branch=main
-          gitHubToken: ${{ secrets.GITHUB_TOKEN }}
+      - name: Deploy Worker, static assets and provision D1
+        run: npm --workspace apps/worker run deploy
+
+      - name: Apply D1 migrations
+        run: npm --workspace apps/worker run db:migrate:remote
