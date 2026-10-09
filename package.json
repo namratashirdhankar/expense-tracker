@@ -1,13 +1,17 @@
 {
   "name": "expensepilot",
   "private": true,
-  "workspaces": ["apps/web", "apps/api"],
+  "workspaces": ["apps/web", "apps/api", "apps/worker"],
   "scripts": {
     "dev:web": "npm --workspace apps/web run dev",
     "dev:api": "npm --workspace apps/api run start:dev",
+    "dev:cloudflare": "npm run build:web && npm --workspace apps/worker run db:migrate:local && npm --workspace apps/worker run dev",
     "build": "npm --workspace apps/api run build && npm --workspace apps/web run build",
     "build:web": "npm --workspace apps/web run build",
-    "deploy:web:cloudflare": "npm run build:web && npx wrangler pages deploy apps/web/dist --project-name=expensepilot",
+    "check:worker": "npm run build:web && npm --workspace apps/worker run check",
+    "deploy:cloudflare": "npm run build:web && npm --workspace apps/worker run deploy && npm --workspace apps/worker run db:migrate:remote",
+    "db:d1:local": "npm --workspace apps/worker run db:migrate:local",
+    "db:d1:remote": "npm --workspace apps/worker run db:migrate:remote",
     "db:push": "npm --workspace apps/api run db:push",
     "db:seed": "npm --workspace apps/api run db:seed"
   }
