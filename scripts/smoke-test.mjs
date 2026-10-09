@@ -1,4 +1,4 @@
-const base = 'http://localhost:4000';
+const base = process.env.API_BASE_URL || 'http://localhost:4000';
 
 async function request(path, options = {}) {
   const response = await fetch(base + path, {
@@ -90,4 +90,4 @@ assert(
   'Friend balances were not updated after creating a split transaction',
 );
 
-console.log('ExpensePilot smoke tests passed');
+console.log('ExpensePilot smoke tests passed against ' + base);
