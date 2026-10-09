@@ -9,8 +9,6 @@
     "db:migrate:remote": "wrangler d1 migrations apply DB --remote --config ../../wrangler.jsonc"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "^4.20261008.0",
-    "typescript": "^5.7.3",
     "wrangler": "^4.68.0"
   }
 }
