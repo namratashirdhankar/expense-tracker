@@ -1,107 +1,91 @@
-# Deploy ExpensePilot frontend to Cloudflare Pages
+# Deploy ExpensePilot fully on Cloudflare
 
-ExpensePilot currently uses:
+ExpensePilot now has a Cloudflare-native production path:
 
-- React/Vite frontend -> Cloudflare Pages
-- NestJS API -> standard Node.js host
-- PostgreSQL -> managed PostgreSQL
+- React/Vite frontend -> Worker static assets
+- API -> Cloudflare Worker
+- Database -> Cloudflare D1
+- CI/CD -> GitHub Actions + Wrangler
 
-The NestJS API is not being deployed to Cloudflare Workers in the current architecture. The frontend needs a public HTTPS API URL before it can be used outside your laptop.
+The older NestJS/PostgreSQL code remains in the repository for reference/local compatibility, but the production deployment no longer requires an external Node.js host or PostgreSQL service.
 
-## Automatic deployment pipeline
-
-The main GitHub Actions workflow now handles deployment automatically.
-
-Pipeline:
+## Production architecture
 
 ```text
-Pull request
-  -> frontend interaction tests
-  -> backend + frontend build
-  -> PostgreSQL schema + seed
-  -> API smoke tests
-  -> Chromium end-to-end tests
-
-Push/merge to main
-  -> run the same full test suite
-  -> only if all tests pass
-  -> build frontend with production VITE_API_URL
-  -> deploy apps/web/dist to Cloudflare Pages
+Browser
+  -> Cloudflare Worker
+       -> static React assets
+       -> API routes
+       -> D1 database
 ```
 
-The Cloudflare deploy job never runs for pull requests. It runs only after a successful `main` build.
+The frontend and API share the same origin in production, so `VITE_API_URL` is not required for the Cloudflare deployment.
 
-### Required GitHub repository secrets
+## Required GitHub secrets
 
 Open:
 
-**GitHub repository -> Settings -> Secrets and variables -> Actions -> New repository secret**
+**GitHub repository -> Settings -> Secrets and variables -> Actions**
 
-Add these three secrets:
+Add:
 
-| Secret | Value |
-| --- | --- |
-| `CLOUDFLARE_API_TOKEN` | Cloudflare API token with permission to deploy Pages |
-| `CLOUDFLARE_ACCOUNT_ID` | Your Cloudflare account ID |
-| `VITE_API_URL` | Public HTTPS URL of the deployed NestJS API |
+- `CLOUDFLARE_API_TOKEN`
+- `CLOUDFLARE_ACCOUNT_ID`
 
-The workflow intentionally fails with a clear message when any of these values is missing instead of deploying a broken frontend.
+No database URL is required. Wrangler provisions/binds D1 and the pipeline applies the SQL migrations.
 
-## One-time Cloudflare Pages project setup
+## Automatic deployment pipeline
 
-Create a Pages project named `expensepilot` once before the first pipeline deployment.
+For pull requests and pushes, GitHub Actions:
 
-Using Wrangler:
+1. installs dependencies
+2. runs frontend interaction tests
+3. builds the React frontend for a same-origin API
+4. validates the Worker bundle
+5. creates/applies a local D1 database
+6. starts the complete Worker app locally
+7. runs API smoke tests against D1
+8. verifies the Worker serves the frontend
+9. runs Chromium end-to-end tests
+
+For a successful push to `main`, it additionally:
+
+1. builds the production frontend
+2. deploys the Worker and static assets with Wrangler
+3. automatically provisions the D1 binding when needed
+4. applies remote D1 migrations
+
+## Local Cloudflare development
+
+```bash
+npm install
+npm run dev:cloudflare
+```
+
+The app is served by Wrangler, normally at `http://localhost:8787`.
+
+The local D1 database is stored by Wrangler and is separate from production D1.
+
+## Manual production deployment
+
+After authenticating Wrangler:
 
 ```bash
 npx wrangler login
-npx wrangler pages project create expensepilot --production-branch main
+npm install
+npm run deploy:cloudflare
 ```
 
-After the project exists, GitHub Actions deploys to it automatically with:
+The deployment configuration is in `wrangler.jsonc`.
+
+## D1 schema
+
+D1 migrations live under:
 
 ```text
-pages deploy apps/web/dist --project-name=expensepilot --branch=main
+apps/worker/migrations/
 ```
 
-Do not also enable Cloudflare's Git-based automatic production deployment for the same project unless you intentionally want two independent deployment mechanisms. The GitHub Actions pipeline is the deployment source of truth.
+The first migration creates users, categories, subcategories, accounts, friends, transactions, transaction splits and imported-message tables and inserts the initial demo data.
 
-## Manual deployment fallback
-
-After logging in to Cloudflare:
-
-```bash
-npx wrangler login
-```
-
-Set the API URL before building:
-
-```bash
-export VITE_API_URL="https://YOUR-PUBLIC-API-DOMAIN"
-```
-
-Then deploy:
-
-```bash
-npm run deploy:web:cloudflare
-```
-
-The script builds `apps/web` and uploads `apps/web/dist` to the Cloudflare Pages project named `expensepilot`.
-
-## Backend requirement
-
-Do not set `VITE_API_URL` to `http://localhost:4000` for the deployed site. Browsers visiting Cloudflare cannot reach the API running on your laptop.
-
-Deploy the NestJS API to a public Node.js service and use a managed PostgreSQL database. Then configure the API with:
-
-```text
-DATABASE_URL=postgresql://...
-PORT=<provider supplied port>
-WEB_ORIGIN=https://YOUR-PAGES-DOMAIN.pages.dev
-```
-
-You can also use a custom domain on Cloudflare and set `WEB_ORIGIN` to that domain.
-
-## Fully Cloudflare-native option
-
-A future version can move the API to Cloudflare Workers, but that requires refactoring the current NestJS/Prisma Node runtime. Do this as a separate migration rather than forcing the existing API into Workers.
+Future schema changes should be added as additional numbered D1 migrations instead of editing an already-applied migration.
