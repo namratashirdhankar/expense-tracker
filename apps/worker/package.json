@@ -2,11 +2,11 @@
   "name": "@expensepilot/worker",
   "private": true,
   "scripts": {
-    "dev": "wrangler dev",
-    "deploy": "wrangler deploy",
-    "check": "wrangler deploy --dry-run",
-    "db:migrate:local": "wrangler d1 migrations apply DB --local",
-    "db:migrate:remote": "wrangler d1 migrations apply DB --remote"
+    "dev": "wrangler dev --config ../../wrangler.jsonc",
+    "deploy": "wrangler deploy --config ../../wrangler.jsonc",
+    "check": "wrangler deploy --dry-run --config ../../wrangler.jsonc",
+    "db:migrate:local": "wrangler d1 migrations apply DB --local --config ../../wrangler.jsonc",
+    "db:migrate:remote": "wrangler d1 migrations apply DB --remote --config ../../wrangler.jsonc"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^4.20261008.0",
