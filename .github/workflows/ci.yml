@@ -30,7 +30,7 @@ jobs:
       - name: Build frontend for same-origin Worker API
         run: npm run build:web
         env:
-          VITE_API_URL: ""
+          VITE_API_URL: "."
 
       - name: Validate Worker bundle
         run: npm run check:worker
@@ -113,7 +113,7 @@ jobs:
       - name: Build production frontend
         run: npm run build:web
         env:
-          VITE_API_URL: ""
+          VITE_API_URL: "."
 
       - name: Deploy Worker, static assets and provision D1
         run: npm --workspace apps/worker run deploy
