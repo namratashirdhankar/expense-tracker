@@ -1,0 +1,16 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "expense-tracker",
+  "main": "apps/worker/src/index.ts",
+  "compatibility_date": "2026-10-09",
+  "assets": {
+    "directory": "./apps/web/dist",
+    "binding": "ASSETS"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "migrations_dir": "apps/worker/migrations"
+    }
+  ]
+}
