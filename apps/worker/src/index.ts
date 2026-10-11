@@ -434,8 +434,11 @@ async function handleAuth(request: Request, env: Env) {
     const authUser: AuthUser = { id: user.id, name: profile.name || user.name, email: profile.email, picture: profile.picture || null };
     try { await syncGmail(env, authUser, tokens.access_token); } catch (error) { console.error('Initial Gmail sync failed', error); }
     const session = await createSession(env, user.id);
+    // Set exactly one cookie in this response. The short-lived OAuth state cookie
+    // can expire naturally; combining multiple cookies in one Set-Cookie header
+    // is not reliably accepted by browsers.
     return redirect('/', {
-      'set-cookie': `${secureCookie(SESSION_COOKIE, session, 30 * 24 * 60 * 60)}, ${secureCookie(OAUTH_STATE_COOKIE, '', 0)}`,
+      'set-cookie': secureCookie(SESSION_COOKIE, session, 30 * 24 * 60 * 60),
     });
   }
 
