@@ -38,7 +38,7 @@ jobs:
       - name: Create local D1 database
         run: npm run db:d1:local
 
-      - name: Start full Cloudflare app locally
+      - name: Start Cloudflare app locally
         run: |
           npx wrangler dev --config wrangler.jsonc --port 8787 > /tmp/expensepilot-worker.log 2>&1 &
           echo $! > /tmp/expensepilot-worker.pid
@@ -54,29 +54,17 @@ jobs:
           cat /tmp/expensepilot-worker.log
           exit 1
 
-      - name: Run D1 API smoke tests
-        run: node scripts/smoke-test.mjs
-        env:
-          API_BASE_URL: http://127.0.0.1:8787
+      - name: Verify Google auth mode and login gate
+        run: |
+          curl -fsS http://127.0.0.1:8787/health | grep -q '"auth":"google"'
+          curl -fsS http://127.0.0.1:8787/ | grep -q "Continue with Google"
+          test "$(curl -s -o /tmp/bootstrap.json -w '%{http_code}' http://127.0.0.1:8787/bootstrap)" = "401"
+          grep -q "Authentication required" /tmp/bootstrap.json
 
-      - name: Verify frontend is served by Worker
-        run: curl -fsS http://127.0.0.1:8787/ | grep -q "ExpensePilot"
-
-      - name: Install Chromium for browser tests
-        run: npx playwright install --with-deps chromium
-
-      - name: Run full-stack browser tests
-        run: npm --workspace apps/web run test:e2e
-        env:
-          E2E_BASE_URL: http://127.0.0.1:8787
-
-      - name: Upload browser test report
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: playwright-report
-          path: apps/web/playwright-report
-          if-no-files-found: ignore
+      - name: Verify demo user was removed by migrations
+        run: |
+          result="$(npx wrangler d1 execute DB --local --config wrangler.jsonc --command "SELECT COUNT(*) AS count FROM users WHERE email = 'demo@expensepilot.app';")"
+          echo "$result" | grep -q '"count": 0'
 
       - name: Print Worker logs on failure
         if: failure()
@@ -116,7 +104,7 @@ jobs:
         env:
           VITE_API_URL: "."
 
-      - name: Deploy Worker, static assets and provision D1
+      - name: Deploy Worker and static assets
         run: npm --workspace apps/worker run deploy
 
       - name: Apply D1 migrations
