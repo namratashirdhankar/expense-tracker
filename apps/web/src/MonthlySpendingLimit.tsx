@@ -76,8 +76,6 @@ export default function MonthlySpendingLimit() {
       const body = await response.json().catch(() => ({})) as LimitResponse;
       if (!response.ok) throw new Error(body.error || 'Could not save limit');
 
-      // Read it back from D1 before showing success. This prevents the UI from
-      // looking saved when the value was not actually persisted.
       const verifyResponse = await fetch('/settings/monthly-spending-limit?verify=' + Date.now(), {
         cache:'no-store',
         headers:{'cache-control':'no-cache'},
@@ -94,8 +92,6 @@ export default function MonthlySpendingLimit() {
       setValue(String(persisted));
       setEditing(false);
       setMessage('Monthly limit saved.');
-
-      // Refresh the dashboard values after persistence is confirmed.
       window.setTimeout(() => window.location.reload(), 400);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'Could not save limit');
@@ -118,7 +114,7 @@ export default function MonthlySpendingLimit() {
             type="button"
             disabled={loading}
             onClick={() => { setEditing(true); setMessage(''); }}
-            style={{border:'1px solid rgba(255,255,255,.35)',background:'rgba(255,255,255,.12)',color:'inherit',borderRadius:999,padding:'7px 11px',fontWeight:800,cursor:loading?'wait':'pointer',opacity:loading?.65:1}}
+            style={{border:'1px solid rgba(255,255,255,.35)',background:'rgba(255,255,255,.12)',color:'inherit',borderRadius:999,padding:'7px 11px',fontWeight:800,cursor:loading?'wait':'pointer',opacity:loading ? .65 : 1}}
           >
             {current == null ? 'Set limit' : 'Edit limit'}
           </button>
