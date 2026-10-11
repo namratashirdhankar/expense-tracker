@@ -144,6 +144,19 @@ function inferType(text: string) {
   return null;
 }
 
+function isBankSender(sender: string) {
+  const lower = sender.toLowerCase();
+  return /hdfc|axisbank|axis bank|canara|icici|sbi|state bank|kotak|idfc|indusind|yesbank|yes bank|bankofbaroda|bank of baroda|pnb|punjab national|unionbank|union bank|federalbank|federal bank|rblbank|rbl bank|aubank|au bank|americanexpress|american express|amex|dinersclub|diners club|citibank|citi bank|hsbc|standardchartered|standard chartered|sc\.com|dbs|bobfinancial|bob financial/.test(lower);
+}
+
+function isBankTransactionContent(text: string) {
+  const lower = text.toLowerCase();
+  const hasTransactionAction = /debited|credited|debit of|credit of|spent|withdrawn|withdrawal|cash withdrawal|purchase|pos|upi|imps|neft|rtgs|fund transfer|bank transfer|card txn|card transaction|transaction id|txn id|utr|rrn|refund|reversal|cashback|salary credited|payment of|paid using/.test(lower);
+  const hasMoneySignal = /₹|\binr\b|\brs\.?\s*\d|amount|a\/c|account|card|upi|vpa|utr|rrn/.test(lower);
+  const promotionalOnly = /offer|sale|discount|coupon|newsletter|statement ready|reward points|pre-approved|loan offer|insurance offer/.test(lower) && !hasTransactionAction;
+  return hasTransactionAction && hasMoneySignal && !promotionalOnly;
+}
+
 function inferMerchant(text: string, subject: string) {
   const clean = text.replace(/\s+/g, ' ');
   const patterns = [
@@ -159,7 +172,7 @@ function inferMerchant(text: string, subject: string) {
     .replace(/[-:|]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
-    .slice(0, 50) || 'Email transaction';
+    .slice(0, 50) || 'Bank transaction';
 }
 
 function transactionReference(text: string) {
@@ -190,10 +203,14 @@ function providerFromSender(sender: string) {
   if (lower.includes('axis')) return 'Axis';
   if (lower.includes('canara')) return 'Canara';
   if (lower.includes('icici')) return 'ICICI';
-  if (lower.includes('sbi')) return 'SBI';
+  if (lower.includes('sbi') || lower.includes('state bank')) return 'SBI';
   if (lower.includes('kotak')) return 'Kotak';
   if (lower.includes('idfc')) return 'IDFC';
-  return sender.match(/@([^.>]+)/)?.[1]?.toUpperCase() || 'Email';
+  if (lower.includes('indusind')) return 'IndusInd';
+  if (lower.includes('yesbank') || lower.includes('yes bank')) return 'YES Bank';
+  if (lower.includes('americanexpress') || lower.includes('american express') || lower.includes('amex')) return 'Amex';
+  if (lower.includes('diners')) return 'Diners Club';
+  return sender.match(/@([^.>]+)/)?.[1]?.toUpperCase() || 'Bank';
 }
 
 async function accountForSender(env: Env, userId: string, sender: string) {
@@ -227,15 +244,18 @@ async function dedupeKeyFor(sender: string, text: string, amount: number, type: 
 }
 
 async function listCandidateMessageIds(token: string) {
-  // Gmail's brace syntax means OR. The old query was too restrictive for many
-  // Indian bank/UPI alerts, so search a wider set of common transaction terms.
-  const query = 'newer_than:365d {transaction debited credited debit credit spent paid payment purchase UPI POS card INR "Rs."}';
+  // Only ask Gmail for messages that look like bank/card transaction alerts.
+  // Two brace groups next to each other are ANDed: sender must look financial
+  // and content must contain transaction language.
+  const bankSenders = '{from:hdfc from:axisbank from:canara from:icici from:sbi from:kotak from:idfc from:indusind from:yesbank from:bankofbaroda from:pnb from:unionbank from:federalbank from:rblbank from:aubank from:americanexpress from:amex from:dinersclub from:citibank from:hsbc from:standardchartered from:dbs}';
+  const transactionTerms = '{debited credited debit credit spent withdrawn withdrawal purchase UPI IMPS NEFT RTGS POS "card transaction" "card txn" refund reversal cashback UTR RRN}';
+  const query = `newer_than:365d ${bankSenders} ${transactionTerms}`;
   const ids: string[] = [];
   let pageToken = '';
 
-  for (let page = 0; page < 3 && ids.length < 500; page++) {
+  for (let page = 0; page < 3 && ids.length < 300; page++) {
     const url = new URL('https://gmail.googleapis.com/gmail/v1/users/me/messages');
-    url.searchParams.set('maxResults', '200');
+    url.searchParams.set('maxResults', '100');
     url.searchParams.set('q', query);
     if (pageToken) url.searchParams.set('pageToken', pageToken);
 
@@ -249,7 +269,7 @@ async function listCandidateMessageIds(token: string) {
     pageToken = body.nextPageToken || '';
     if (!pageToken) break;
   }
-  return ids.slice(0, 500);
+  return ids.slice(0, 300);
 }
 
 async function markUnparsed(env: Env, userId: string, messageId: string, sender: string, subject: string) {
@@ -278,6 +298,11 @@ async function syncGmailV2(env: Env, user: AuthUser) {
   let duplicates = 0;
   let unparsed = 0;
   let alreadyImported = 0;
+  let ignoredNonBank = 0;
+  let gmailFetches = 0;
+
+  // Keep comfortably below Cloudflare's per-invocation subrequest ceiling.
+  const MAX_MESSAGE_FETCHES = 25;
 
   for (const messageId of messageIds) {
     const existingMessage = await env.DB.prepare(`
@@ -286,7 +311,6 @@ async function syncGmailV2(env: Env, user: AuthUser) {
       WHERE user_id = ? AND provider = 'gmail' AND provider_message_id = ?
     `).bind(user.id, messageId).first<Row>();
 
-    // A successfully imported Gmail message must never create another transaction.
     if (existingMessage?.transaction_id) {
       alreadyImported++;
       continue;
@@ -295,7 +319,9 @@ async function syncGmailV2(env: Env, user: AuthUser) {
       duplicates++;
       continue;
     }
+    if (gmailFetches >= MAX_MESSAGE_FETCHES) break;
 
+    gmailFetches++;
     const response = await fetch(
       `https://gmail.googleapis.com/gmail/v1/users/me/messages/${messageId}?format=full`,
       { headers: { authorization: `Bearer ${token}` } },
@@ -310,10 +336,17 @@ async function syncGmailV2(env: Env, user: AuthUser) {
     const sender = header(message.payload, 'From');
     const body = gmailBody(message.payload);
     const combined = `${subject}\n${message.snippet || ''}\n${body}`;
+
+    // Final guard: even if Gmail search matched loosely, never import merchant
+    // receipts, newsletters or other non-bank email.
+    if (!isBankSender(sender) || !isBankTransactionContent(combined)) {
+      ignoredNonBank++;
+      continue;
+    }
+
     const amount = extractAmount(combined);
     const type = inferType(combined);
 
-    // Keep the message retryable. Parser improvements can process it in a future sync.
     if (!amount || !type) {
       await markUnparsed(env, user.id, messageId, sender, subject);
       unparsed++;
@@ -326,7 +359,6 @@ async function syncGmailV2(env: Env, user: AuthUser) {
       : new Date().toISOString();
     const dedupeKey = await dedupeKeyFor(sender, combined, amount, type, merchant, occurredAt);
 
-    // Protect against two different alert emails describing the same bank transaction.
     const duplicate = await env.DB.prepare(`
       SELECT transaction_id FROM imported_messages
       WHERE user_id = ? AND dedupe_key = ? AND transaction_id IS NOT NULL
@@ -353,7 +385,7 @@ async function syncGmailV2(env: Env, user: AuthUser) {
       ) VALUES (?, ?, ?, 'INR', ?, 'PENDING', ?, ?, ?, ?, ?, ?, ?, ?)
     `).bind(
       txId, user.id, amount, type, subject || merchant, merchant, occurredAt,
-      category?.id || null, accountId, 'Imported from Gmail', now, now,
+      category?.id || null, accountId, 'Imported from bank email', now, now,
     );
 
     const importedMessageWrite = existingMessage
@@ -374,12 +406,10 @@ async function syncGmailV2(env: Env, user: AuthUser) {
           categoryName === 'Other' ? 'medium' : 'high', txId, dedupeKey,
         );
 
-    // D1 batch is atomic, so a transaction cannot be inserted without its dedupe record.
     try {
       await env.DB.batch([transactionInsert, importedMessageWrite]);
       imported++;
     } catch (error) {
-      // A concurrent sync can race us. If the dedupe key now exists, treat it as duplicate.
       const raced = await env.DB.prepare(`
         SELECT transaction_id FROM imported_messages
         WHERE user_id = ? AND dedupe_key = ? AND transaction_id IS NOT NULL
@@ -402,7 +432,9 @@ async function syncGmailV2(env: Env, user: AuthUser) {
     duplicates,
     unparsed,
     alreadyImported,
-    checked: messageIds.length,
+    ignoredNonBank,
+    checked: gmailFetches,
+    candidateMessages: messageIds.length,
   };
 }
 
