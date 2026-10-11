@@ -1,5 +1,6 @@
 import { FormEvent, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { refreshAppSafely } from './appRefresh';
 
 const money = (value:number) => new Intl.NumberFormat('en-IN', {
   style:'currency', currency:'INR', maximumFractionDigits:0,
@@ -92,7 +93,7 @@ export default function MonthlySpendingLimit() {
       setValue(String(persisted));
       setEditing(false);
       setMessage('Monthly limit saved.');
-      window.setTimeout(() => window.location.reload(), 400);
+      void refreshAppSafely();
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'Could not save limit');
     } finally {
@@ -114,7 +115,7 @@ export default function MonthlySpendingLimit() {
             type="button"
             disabled={loading}
             onClick={() => { setEditing(true); setMessage(''); }}
-            style={{border:'1px solid rgba(255,255,255,.35)',background:'rgba(255,255,255,.12)',color:'inherit',borderRadius:999,padding:'7px 11px',fontWeight:800,cursor:loading?'wait':'pointer',opacity:loading ? .65 : 1}}
+            style={{border:'1px solid rgba(255,255,255,.35)',background:'rgba(255,255,255,.12)',color:'inherit',borderRadius:999,padding:'7px 11px',fontWeight:800,cursor:loading?'wait':'pointer',opacity:loading?.65:1}}
           >
             {current == null ? 'Set limit' : 'Edit limit'}
           </button>
