@@ -115,7 +115,7 @@ export default function MonthlySpendingLimit() {
             type="button"
             disabled={loading}
             onClick={() => { setEditing(true); setMessage(''); }}
-            style={{border:'1px solid rgba(255,255,255,.35)',background:'rgba(255,255,255,.12)',color:'inherit',borderRadius:999,padding:'7px 11px',fontWeight:800,cursor:loading?'wait':'pointer',opacity:loading?.65:1}}
+            style={{border:'1px solid rgba(255,255,255,.35)',background:'rgba(255,255,255,.12)',color:'inherit',borderRadius:999,padding:'7px 11px',fontWeight:800,cursor:loading?'wait':'pointer',opacity:loading ? .65 : 1}}
           >
             {current == null ? 'Set limit' : 'Edit limit'}
           </button>
