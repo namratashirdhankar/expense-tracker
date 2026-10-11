@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { refreshAppSafely } from './appRefresh';
 
 export default function SyncEmailButton() {
   const [syncing, setSyncing] = useState(false);
@@ -25,11 +26,12 @@ export default function SyncEmailButton() {
       const unparsed = Number(body.unparsed || 0);
       const remaining = Number(body.remaining || 0);
 
-      setMessage(imported > 0
+      const baseMessage = imported > 0
         ? `${imported} imported · ${duplicates} duplicates skipped${remaining > 0 ? ` · ${remaining} remaining` : ''}`
-        : `No new transactions · ${checked} checked${unparsed > 0 ? ` · ${unparsed} not matched` : ''}`);
+        : `No new transactions · ${checked} checked${unparsed > 0 ? ` · ${unparsed} not matched` : ''}`;
 
-      window.setTimeout(() => window.location.reload(), 1600);
+      const refreshed = await refreshAppSafely();
+      setMessage(refreshed ? baseMessage : `${baseMessage} · screen refresh pending`);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'Unable to sync Gmail');
     } finally {
