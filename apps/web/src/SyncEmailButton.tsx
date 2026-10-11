@@ -1,8 +1,14 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 
 export default function SyncEmailButton() {
   const [syncing, setSyncing] = useState(false);
   const [message, setMessage] = useState('');
+  const [target, setTarget] = useState<Element | null>(null);
+
+  useEffect(() => {
+    setTarget(document.querySelector('.brandbar'));
+  }, []);
 
   const sync = async () => {
     if (syncing) return;
@@ -15,20 +21,15 @@ export default function SyncEmailButton() {
 
       const imported = Number(body.imported || 0);
       const checked = Number(body.checked || 0);
-      const duplicates = Number(body.duplicates || 0) + Number(body.alreadyImported || 0);
+      const duplicates = Number(body.duplicates || body.alreadyImported || 0);
       const unparsed = Number(body.unparsed || 0);
-
-      const details = [
-        `${checked} email${checked === 1 ? '' : 's'} checked`,
-        duplicates ? `${duplicates} duplicate${duplicates === 1 ? '' : 's'} skipped` : '',
-        unparsed ? `${unparsed} could not be parsed yet` : '',
-      ].filter(Boolean).join(' · ');
+      const remaining = Number(body.remaining || 0);
 
       setMessage(imported > 0
-        ? `Imported ${imported} new transaction${imported === 1 ? '' : 's'}. ${details}`
-        : `No new transactions imported. ${details}`);
+        ? `${imported} imported · ${duplicates} duplicates skipped${remaining > 0 ? ` · ${remaining} remaining` : ''}`
+        : `No new transactions · ${checked} checked${unparsed > 0 ? ` · ${unparsed} not matched` : ''}`);
 
-      window.setTimeout(() => window.location.reload(), 2200);
+      window.setTimeout(() => window.location.reload(), 1600);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'Unable to sync Gmail');
     } finally {
@@ -36,29 +37,32 @@ export default function SyncEmailButton() {
     }
   };
 
-  return (
+  if (!target) return null;
+
+  return createPortal(
     <div style={{
-      position: 'fixed',
-      top: 18,
-      right: 82,
-      zIndex: 50,
       display: 'flex',
       alignItems: 'center',
-      gap: 10,
-      flexWrap: 'wrap',
-      justifyContent: 'flex-end',
-      maxWidth: 'calc(100vw - 120px)',
+      gap: 8,
+      marginLeft: 'auto',
+      flexShrink: 0,
     }}>
       {message && (
         <div role="status" style={{
+          position: 'absolute',
+          top: '100%',
+          right: 12,
+          marginTop: 8,
           background: '#fffaf1',
           color: '#173b2f',
-          border: '1px solid #eadfce',
-          borderRadius: 14,
-          padding: '9px 12px',
-          fontSize: 12,
-          boxShadow: '0 8px 24px rgba(43,59,47,.12)',
-          maxWidth: 360,
+          border: '1px solid #173b2f',
+          borderRadius: 12,
+          padding: '8px 10px',
+          fontSize: 11,
+          lineHeight: 1.35,
+          boxShadow: '0 8px 20px rgba(43,59,47,.14)',
+          maxWidth: 250,
+          zIndex: 20,
         }}>
           {message}
         </div>
@@ -67,22 +71,25 @@ export default function SyncEmailButton() {
         type="button"
         onClick={sync}
         disabled={syncing}
-        aria-label="Sync transactions from Gmail"
+        aria-label="Sync bank transactions from Gmail"
+        title="Sync bank transactions from Gmail"
         style={{
-          border: 'none',
+          border: '2px solid #173b2f',
           borderRadius: 999,
           background: '#0d5947',
           color: 'white',
-          padding: '11px 16px',
+          padding: '8px 11px',
           fontWeight: 800,
+          fontSize: 11,
           cursor: syncing ? 'wait' : 'pointer',
-          boxShadow: '0 8px 20px rgba(13,89,71,.2)',
+          boxShadow: '2px 3px 0 #173b2f',
           opacity: syncing ? 0.75 : 1,
           whiteSpace: 'nowrap',
         }}
       >
-        {syncing ? '↻ Syncing…' : '↻ Sync email'}
+        {syncing ? '↻ Syncing…' : '↻ Sync'}
       </button>
-    </div>
+    </div>,
+    target,
   );
 }
