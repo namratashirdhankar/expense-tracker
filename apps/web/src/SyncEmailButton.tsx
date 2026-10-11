@@ -15,11 +15,20 @@ export default function SyncEmailButton() {
 
       const imported = Number(body.imported || 0);
       const checked = Number(body.checked || 0);
-      setMessage(imported > 0
-        ? `Imported ${imported} transaction${imported === 1 ? '' : 's'} from ${checked} emails.`
-        : `Sync complete. No new transactions found in ${checked} emails.`);
+      const duplicates = Number(body.duplicates || 0) + Number(body.alreadyImported || 0);
+      const unparsed = Number(body.unparsed || 0);
 
-      window.setTimeout(() => window.location.reload(), 1200);
+      const details = [
+        `${checked} email${checked === 1 ? '' : 's'} checked`,
+        duplicates ? `${duplicates} duplicate${duplicates === 1 ? '' : 's'} skipped` : '',
+        unparsed ? `${unparsed} could not be parsed yet` : '',
+      ].filter(Boolean).join(' · ');
+
+      setMessage(imported > 0
+        ? `Imported ${imported} new transaction${imported === 1 ? '' : 's'}. ${details}`
+        : `No new transactions imported. ${details}`);
+
+      window.setTimeout(() => window.location.reload(), 2200);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'Unable to sync Gmail');
     } finally {
@@ -49,6 +58,7 @@ export default function SyncEmailButton() {
           padding: '9px 12px',
           fontSize: 12,
           boxShadow: '0 8px 24px rgba(43,59,47,.12)',
+          maxWidth: 360,
         }}>
           {message}
         </div>
