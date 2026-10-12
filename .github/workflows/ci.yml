@@ -38,6 +38,18 @@ jobs:
       - name: Create local D1 database
         run: npm run db:d1:local
 
+      - name: Seed authenticated CI scenario
+        run: |
+          npx wrangler d1 execute DB --local --config wrangler.jsonc --command "
+            INSERT INTO users (id,name,email) VALUES ('ci-user','CI User','ci@example.com');
+            INSERT INTO sessions (id,user_id,expires_at) VALUES ('ci-session','ci-user','2099-01-01T00:00:00Z');
+            INSERT INTO categories (id,user_id,name,icon,kind,archived) VALUES ('ci-food','ci-user','Food','🍔','expense',0);
+            INSERT INTO transactions (id,user_id,amount,currency,type,review_status,description,merchant,occurred_at,category_id,created_at,updated_at)
+            VALUES ('ci-pending','ci-user',1250,'INR','EXPENSE','PENDING','CI pending transaction','CI Shop','2026-10-12T10:00:00Z','ci-food','2026-10-12T10:00:00Z','2026-10-12T10:00:00Z');
+            INSERT INTO imported_messages (id,user_id,provider,provider_message_id,sender,subject,confidence,transaction_id)
+            VALUES ('ci-msg','ci-user','gmail','ci-message','alerts@hdfcbank.net','CI transaction','high','ci-pending');
+          "
+
       - name: Start Cloudflare app locally
         run: |
           npx wrangler dev --config wrangler.jsonc --port 8787 > /tmp/expensepilot-worker.log 2>&1 &
@@ -60,6 +72,31 @@ jobs:
           curl -fsS http://127.0.0.1:8787/ | grep -q "Continue with Google"
           test "$(curl -s -o /tmp/bootstrap.json -w '%{http_code}' http://127.0.0.1:8787/bootstrap)" = "401"
           grep -q "Authentication required" /tmp/bootstrap.json
+
+      - name: Verify approve never loses transactions
+        run: |
+          COOKIE='Cookie: ep_session=ci-session'
+          curl -fsS -H "$COOKIE" http://127.0.0.1:8787/review | grep -q 'ci-pending'
+          curl -fsS -X PATCH -H "$COOKIE" http://127.0.0.1:8787/review/ci-pending/approve | grep -q '"ok":true'
+          if curl -fsS -H "$COOKIE" http://127.0.0.1:8787/review | grep -q 'ci-pending'; then
+            echo 'Approved transaction remained in Review'
+            exit 1
+          fi
+          curl -fsS -H "$COOKIE" http://127.0.0.1:8787/transactions > /tmp/transactions.json
+          grep -q 'ci-pending' /tmp/transactions.json
+          grep -q '"reviewStatus":"APPROVED"' /tmp/transactions.json
+
+      - name: Verify monthly limit persists and manual transaction works
+        run: |
+          COOKIE='Cookie: ep_session=ci-session'
+          curl -fsS -X PATCH -H "$COOKIE" -H 'Content-Type: application/json' \
+            -d '{"monthlySpendingLimit":60000}' \
+            http://127.0.0.1:8787/settings/monthly-spending-limit | grep -q '60000'
+          curl -fsS -H "$COOKIE" http://127.0.0.1:8787/dashboard | grep -q '"budget":60000'
+          curl -fsS -X POST -H "$COOKIE" -H 'Content-Type: application/json' \
+            -d '{"amount":123,"description":"CI coffee","type":"EXPENSE","categoryId":"ci-food"}' \
+            http://127.0.0.1:8787/transactions | grep -q 'CI coffee'
+          curl -fsS -H "$COOKIE" http://127.0.0.1:8787/transactions | grep -q 'CI coffee'
 
       - name: Verify demo user was removed by migrations
         run: |
