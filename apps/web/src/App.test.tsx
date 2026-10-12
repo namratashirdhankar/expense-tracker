@@ -88,8 +88,8 @@ beforeEach(() => {
 });
 
 async function openTab(name:string) {
-  await screen.findByText(/Make your money/i);
-  const nav = within(document.querySelector('.bottom-nav') as HTMLElement);
+  const navElement = await screen.findByRole('navigation', { name:'Main navigation' });
+  const nav = within(navElement);
   fireEvent.click(nav.getByRole('button', { name:new RegExp(name,'i') }));
 }
 
