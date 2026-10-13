@@ -156,6 +156,24 @@ async function dashboardForUser(env: Env, userId: string) {
   };
 }
 
+async function validateReviewCategory(env: Env, userId: string, categoryId: string, subcategoryId?: string | null) {
+  const category = await env.DB.prepare(`
+    SELECT id FROM categories
+    WHERE id = ? AND user_id = ? AND archived = 0
+  `).bind(categoryId, userId).first<Row>();
+  if (!category) return { error: json({ error: 'Category not found' }, 404) };
+
+  if (subcategoryId) {
+    const subcategory = await env.DB.prepare(`
+      SELECT id FROM subcategories
+      WHERE id = ? AND category_id = ?
+    `).bind(subcategoryId, categoryId).first<Row>();
+    if (!subcategory) return { error: json({ error: 'Subcategory does not belong to this category' }, 400) };
+  }
+
+  return { categoryId, subcategoryId: subcategoryId || null };
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
@@ -165,7 +183,8 @@ export default {
       || path === '/transactions'
       || path === '/review'
       || path === '/settings/monthly-spending-limit'
-      || /^\/review\/[^/]+\/approve$/.test(path);
+      || /^\/review\/[^/]+\/approve$/.test(path)
+      || /^\/review\/[^/]+\/category$/.test(path);
 
     if (!intercepted) return app.fetch(request, env);
 
@@ -185,20 +204,65 @@ export default {
         return json(await dashboardForUser(env, userId));
       }
 
+      const categoryMatch = path.match(/^\/review\/([^/]+)\/category$/);
+      if (request.method === 'PATCH' && categoryMatch) {
+        const id = decodeURIComponent(categoryMatch[1]);
+        const transaction = await env.DB.prepare(
+          'SELECT id FROM transactions WHERE id = ? AND user_id = ?',
+        ).bind(id, userId).first<Row>();
+        if (!transaction) return json({ error: 'Transaction not found' }, 404);
+
+        const body: any = await request.json().catch(() => ({}));
+        const categoryId = String(body.categoryId || '');
+        const subcategoryId = body.subcategoryId ? String(body.subcategoryId) : null;
+        if (!categoryId) return json({ error: 'Choose a category' }, 400);
+
+        const validated = await validateReviewCategory(env, userId, categoryId, subcategoryId);
+        if ('error' in validated) return validated.error;
+
+        await env.DB.prepare(`
+          UPDATE transactions
+          SET category_id = ?, subcategory_id = ?, updated_at = ?
+          WHERE id = ? AND user_id = ?
+        `).bind(categoryId, validated.subcategoryId, new Date().toISOString(), id, userId).run();
+
+        return json({ ok: true, id, categoryId, subcategoryId: validated.subcategoryId });
+      }
+
       const approveMatch = path.match(/^\/review\/([^/]+)\/approve$/);
       if (request.method === 'PATCH' && approveMatch) {
         const id = decodeURIComponent(approveMatch[1]);
         const existing = await env.DB.prepare(
-          'SELECT id, review_status FROM transactions WHERE id = ? AND user_id = ?',
+          'SELECT id, review_status, category_id, subcategory_id FROM transactions WHERE id = ? AND user_id = ?',
         ).bind(id, userId).first<Row>();
         if (!existing) return json({ error: 'Transaction not found' }, 404);
+
+        const body: any = await request.json().catch(() => ({}));
+        const hasCategoryUpdate = Object.prototype.hasOwnProperty.call(body, 'categoryId') || Object.prototype.hasOwnProperty.call(body, 'subcategoryId');
+
+        if (hasCategoryUpdate) {
+          const categoryId = body.categoryId ? String(body.categoryId) : '';
+          const subcategoryId = body.subcategoryId ? String(body.subcategoryId) : null;
+          if (!categoryId) return json({ error: 'Choose a category before approving' }, 400);
+
+          const validated = await validateReviewCategory(env, userId, categoryId, subcategoryId);
+          if ('error' in validated) return validated.error;
+
+          await env.DB.prepare(`
+            UPDATE transactions
+            SET review_status = 'APPROVED', category_id = ?, subcategory_id = ?, updated_at = ?
+            WHERE id = ? AND user_id = ?
+          `).bind(categoryId, validated.subcategoryId, new Date().toISOString(), id, userId).run();
+          return json({ ok: true, id, reviewStatus: 'APPROVED', categoryId, subcategoryId: validated.subcategoryId });
+        }
+
         if (existing.review_status !== 'APPROVED') {
           await env.DB.prepare(`
             UPDATE transactions SET review_status = 'APPROVED', updated_at = ?
             WHERE id = ? AND user_id = ?
           `).bind(new Date().toISOString(), id, userId).run();
         }
-        return json({ ok: true, id, reviewStatus: 'APPROVED' });
+        return json({ ok: true, id, reviewStatus: 'APPROVED', categoryId: existing.category_id || null, subcategoryId: existing.subcategory_id || null });
       }
 
       if (path === '/settings/monthly-spending-limit') {
