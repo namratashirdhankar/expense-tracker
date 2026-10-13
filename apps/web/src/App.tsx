@@ -74,8 +74,11 @@ function App() {
   const [status,setStatus] = useState('');
   const [syncing,setSyncing] = useState(false);
   const [approving,setApproving] = useState<Set<string>>(new Set());
+  const [tagging,setTagging] = useState<Set<string>>(new Set());
   const [savingLimit,setSavingLimit] = useState(false);
   const autoSyncStarted = useRef(false);
+  const tagQueues = useRef<Map<string,Promise<void>>>(new Map());
+  const tagVersions = useRef<Record<string,number>>({});
 
   const loadAll = useCallback(async (showLoading = false) => {
     if (showLoading) setLoading(true);
@@ -128,25 +131,77 @@ function App() {
     void syncEmail(true);
   }, [boot, syncEmail]);
 
-  const approve = async (id:string) => {
+  const tagReview = (id:string, categoryId:string, subcategoryId = '') => {
+    if (!boot || !categoryId) return;
+    const category = boot.categories.find(item => item.id === categoryId);
+    if (!category) return;
+    const subcategory = subcategoryId ? category.subcategories.find(item => item.id === subcategoryId) : undefined;
+    const nextCategory = { id:category.id, name:category.name, icon:category.icon };
+    const nextSubcategory = subcategory ? { id:subcategory.id, name:subcategory.name } : null;
+
+    setReview(current => current.map(item => item.id === id ? {...item, category:nextCategory, subcategory:nextSubcategory} : item));
+    setTransactions(current => current.map(item => item.id === id ? {...item, category:nextCategory, subcategory:nextSubcategory} : item));
+    setTagging(current => new Set(current).add(id));
+
+    const version = (tagVersions.current[id] || 0) + 1;
+    tagVersions.current[id] = version;
+    const previous = tagQueues.current.get(id) || Promise.resolve();
+    const task = previous.catch(() => undefined).then(async () => {
+      await requestJson<{ok:boolean}>('/review/' + encodeURIComponent(id) + '/category', {
+        method:'PATCH',
+        headers:{'content-type':'application/json'},
+        body:JSON.stringify({ categoryId, subcategoryId:subcategoryId || null }),
+      });
+    });
+    tagQueues.current.set(id, task);
+
+    void task.catch(cause => {
+      if (tagVersions.current[id] !== version) return;
+      setStatus(cause instanceof Error ? cause.message : 'Could not save category.');
+      void loadAll(false);
+    }).finally(() => {
+      if (tagVersions.current[id] === version) {
+        setTagging(current => { const next = new Set(current); next.delete(id); return next; });
+      }
+      if (tagQueues.current.get(id) === task) tagQueues.current.delete(id);
+    });
+  };
+
+  const approve = async (id:string, categoryId?:string, subcategoryId?:string) => {
     if (approving.has(id)) return;
     const item = review.find(tx => tx.id === id);
     if (!item) return;
 
+    const finalCategoryId = categoryId || item.category?.id || '';
+    const finalSubcategoryId = subcategoryId ?? item.subcategory?.id ?? '';
+    const selectedCategory = finalCategoryId ? boot?.categories.find(category => category.id === finalCategoryId) : undefined;
+    const selectedSubcategory = selectedCategory && finalSubcategoryId
+      ? selectedCategory.subcategories.find(subcategory => subcategory.id === finalSubcategoryId)
+      : undefined;
+    const approvedItem:ReviewItem = {
+      ...item,
+      category:selectedCategory ? { id:selectedCategory.id, name:selectedCategory.name, icon:selectedCategory.icon } : item.category,
+      subcategory:selectedSubcategory ? { id:selectedSubcategory.id, name:selectedSubcategory.name } : (finalSubcategoryId ? item.subcategory : null),
+    };
+
     setApproving(current => new Set(current).add(id));
     setStatus('');
     setReview(current => current.filter(tx => tx.id !== id));
-    setTransactions(current => current.map(tx => tx.id === id ? {...tx, reviewStatus:'APPROVED'} : tx));
-    setDashboard(current => applyApprovedTransaction(current, item, 1));
+    setTransactions(current => current.map(tx => tx.id === id ? {...tx, reviewStatus:'APPROVED', category:approvedItem.category, subcategory:approvedItem.subcategory} : tx));
+    setDashboard(current => applyApprovedTransaction(current, approvedItem, 1));
 
     try {
-      await requestJson<{ok:boolean}>('/review/' + encodeURIComponent(id) + '/approve', { method:'PATCH' });
-      setStatus('Transaction approved.');
+      await requestJson<{ok:boolean}>('/review/' + encodeURIComponent(id) + '/approve', {
+        method:'PATCH',
+        headers:{'content-type':'application/json'},
+        body:JSON.stringify({ categoryId:finalCategoryId || null, subcategoryId:finalSubcategoryId || null }),
+      });
+      setStatus('Transaction approved and category saved.');
       void loadAll(false);
     } catch (cause) {
       setReview(current => current.some(tx => tx.id === item.id) ? current : [item, ...current]);
-      setTransactions(current => current.map(tx => tx.id === id ? {...tx, reviewStatus:'PENDING'} : tx));
-      setDashboard(current => applyApprovedTransaction(current, item, -1));
+      setTransactions(current => current.map(tx => tx.id === id ? {...tx, reviewStatus:'PENDING', category:item.category, subcategory:item.subcategory} : tx));
+      setDashboard(current => applyApprovedTransaction(current, approvedItem, -1));
       setStatus(cause instanceof Error ? cause.message : 'Could not approve transaction.');
     } finally {
       setApproving(current => { const next = new Set(current); next.delete(id); return next; });
@@ -225,7 +280,7 @@ function App() {
       <main className="screen">
         {tab === 'home' && <Home boot={boot} dashboard={dashboard} onReview={()=>setTab('review')} onAdd={()=>setTab('add')} onTransactions={()=>setTab('transactions')} onSaveLimit={saveLimit} savingLimit={savingLimit} />}
         {tab === 'transactions' && <Transactions items={transactions} />}
-        {tab === 'review' && <Review items={review} pending={dashboard.pending} approving={approving} onApprove={approve} />}
+        {tab === 'review' && <Review items={review} categories={boot.categories} pending={dashboard.pending} approving={approving} tagging={tagging} onTag={tagReview} onApprove={approve} />}
         {tab === 'add' && <AddTransaction boot={boot} onSaved={transactionCreated} />}
         {tab === 'friends' && <Friends friends={boot.friends} receivable={dashboard.receivable} payable={dashboard.payable} />}
         {tab === 'categories' && <Categories categories={boot.categories} onCreated={categoryCreated} />}
@@ -332,16 +387,38 @@ function Transactions({items}:{items:Transaction[]}) {
   </div>;
 }
 
-function Review({items,pending,onApprove,approving}:{items:ReviewItem[];pending:number;onApprove:(id:string)=>Promise<void>;approving:Set<string>}) {
+function Review({items,categories,pending,onApprove,onTag,approving,tagging}:{items:ReviewItem[];categories:Category[];pending:number;onApprove:(id:string,categoryId?:string,subcategoryId?:string)=>Promise<void>;onTag:(id:string,categoryId:string,subcategoryId?:string)=>void;approving:Set<string>;tagging:Set<string>}) {
   const [filter,setFilter] = useState<'all'|'attention'|'duplicates'>('all');
   const needsAttention = items.filter(item => (item.importedMessage?.confidence || 'medium') !== 'high');
   const visibleItems = filter === 'all' ? items : filter === 'attention' ? needsAttention : [];
+
   return <div className="stack">
-    <section className="page-intro"><span className="mini-illustration">💌✨</span><div><div className="eyebrow">Imported from your email</div><h1>Review Inbox <sup>{pending}</sup></h1><p>Approve the good ones. Approved transactions stay safely in Transactions.</p></div></section>
+    <section className="page-intro review-intro"><div className="review-intro-copy"><div className="eyebrow">Review · tag · approve</div><h1>Review Inbox <sup>{pending}</sup></h1><p>Choose the category for each amount, then approve it. Category changes save automatically.</p></div><span className="mini-illustration">💌🏷️</span></section>
     <div className="filter-pills" role="tablist" aria-label="Review filters"><button role="tab" aria-selected={filter==='all'} className={filter==='all'?'selected':''} onClick={()=>setFilter('all')}>All <b>{items.length}</b></button><button role="tab" aria-selected={filter==='attention'} className={filter==='attention'?'selected':''} onClick={()=>setFilter('attention')}>Needs attention <b>{needsAttention.length}</b></button><button role="tab" aria-selected={filter==='duplicates'} className={filter==='duplicates'?'selected':''} onClick={()=>setFilter('duplicates')}>Duplicates <b>0</b></button></div>
     <section className="review-list">
       {visibleItems.length===0 && <div className="empty">🎉<h3>{filter==='duplicates'?'No duplicates found':'You’re all caught up'}</h3><p>{filter==='duplicates'?'Duplicate bank alerts are skipped during sync.':'No transactions waiting in this view.'}</p></div>}
-      {visibleItems.map(item=><article className="review-card" key={item.id}><div className="merchant-logo">{merchantEmoji(item.merchant)}</div><div className="review-main"><div className="row review-title-row"><b>{item.merchant||item.description}</b><strong>{money(Number(item.amount))}</strong></div><small>{item.account?.name || 'Imported bank transaction'}</small><div className="confidence">✦ {item.importedMessage?.confidence || 'medium'} confidence</div><div className="review-action-row"><span className="suggestion">{item.category?.name || 'Uncategorized'}{item.subcategory?.name ? ` › ${item.subcategory.name}` : ''}</span><button className="approve" disabled={approving.has(item.id)} onClick={()=>void onApprove(item.id)}>{approving.has(item.id)?'Approving…':'Approve'}</button></div></div></article>)}
+      {visibleItems.map(item => {
+        const categoryOptions = categories.filter(category => item.type === 'INCOME' ? category.kind === 'income' || category.name === 'Salary' : category.kind !== 'income');
+        const selectedCategory = categoryOptions.find(category => category.id === item.category?.id);
+        const canApprove = categoryOptions.length === 0 || Boolean(selectedCategory);
+        const isSavingTag = tagging.has(item.id);
+        return <article className="review-card review-card-v2" key={item.id}>
+          <div className="review-card-head">
+            <div className="review-merchant-block"><div className="merchant-logo">{merchantEmoji(item.merchant)}</div><div className="review-merchant-copy"><b>{item.merchant||item.description}</b><small>{dateLabel(item.occurredAt)} · {item.account?.name || 'Bank email'}</small></div></div>
+            <strong className="review-amount">{money(Number(item.amount))}</strong>
+          </div>
+          <div className="review-context-row"><span className="confidence">✦ {item.importedMessage?.confidence || 'medium'} confidence</span><span className="review-source">Imported from Gmail</span></div>
+          <div className="review-tag-panel">
+            <div className="review-tag-heading"><div><b>Tag this amount</b><small>Pick the category this transaction belongs to</small></div><span className={'review-tag-state '+(isSavingTag?'saving':'')}>{isSavingTag?'Saving…':'Auto-save'}</span></div>
+            <div className="review-category-chips" aria-label={`Categories for ${item.merchant||item.description}`}>
+              {categoryOptions.map(category => <button type="button" key={category.id} className={'review-category-chip '+(selectedCategory?.id===category.id?'selected':'')} aria-pressed={selectedCategory?.id===category.id} onClick={()=>onTag(item.id,category.id,'')}><span>{category.icon||'✨'}</span>{category.name}</button>)}
+            </div>
+            {selectedCategory?.subcategories.length ? <label className="review-subcategory">Subcategory<select aria-label={`Subcategory for ${item.merchant||item.description}`} value={item.subcategory?.id || ''} onChange={event=>onTag(item.id,selectedCategory.id,event.target.value)}><option value="">No subcategory</option>{selectedCategory.subcategories.map(subcategory=><option key={subcategory.id} value={subcategory.id}>{subcategory.name}</option>)}</select></label> : null}
+            {!canApprove && <div className="review-uncategorized-note">Choose a category before approving this amount.</div>}
+          </div>
+          <button className="approve approve-wide" aria-label="Approve" disabled={approving.has(item.id) || !canApprove} onClick={()=>void onApprove(item.id,item.category?.id,item.subcategory?.id)}>{approving.has(item.id)?'Approving…':'Approve & save category →'}</button>
+        </article>;
+      })}
     </section>
   </div>;
 }
