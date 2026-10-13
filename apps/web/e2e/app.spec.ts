@@ -143,7 +143,7 @@ test.describe.serial('ExpensePilot real Worker + D1 flows', () => {
     await expect(page.getByRole('heading', { name: 'Add expense' })).toBeVisible();
     await page.getByLabel('Amount').fill('432');
     await page.getByLabel('Description').fill(expenseDescription);
-    await page.getByLabel('Category').selectOption({ label: `✨ ${categoryName}` });
+    await page.getByLabel('Category', { exact: true }).selectOption({ label: `✨ ${categoryName}` });
     await page.getByLabel('Payment account').selectOption('ci-hdfc');
 
     const transactionResponse = page.waitForResponse(response =>
