@@ -149,13 +149,14 @@ jobs:
 
       - name: Verify Gmail duplicate guards in D1
         run: |
-          result="$(npx wrangler d1 execute DB --local --config wrangler.jsonc --command \"
-            INSERT OR IGNORE INTO imported_messages (id,user_id,provider,provider_message_id,sender,subject,confidence,dedupe_key)
-              VALUES ('ci-dedupe-a','ci-user','gmail','ci-dedupe-message-a','alerts@hdfcbank.net','Dedup A','high','same-bank-transaction');
-            INSERT OR IGNORE INTO imported_messages (id,user_id,provider,provider_message_id,sender,subject,confidence,dedupe_key)
-              VALUES ('ci-dedupe-b','ci-user','gmail','ci-dedupe-message-b','alerts@hdfcbank.net','Dedup B','high','same-bank-transaction');
-            SELECT COUNT(*) AS count FROM imported_messages WHERE user_id='ci-user' AND dedupe_key='same-bank-transaction';
-          \")"
+          cat > /tmp/dedupe.sql <<'SQL'
+          INSERT OR IGNORE INTO imported_messages (id,user_id,provider,provider_message_id,sender,subject,confidence,dedupe_key)
+            VALUES ('ci-dedupe-a','ci-user','gmail','ci-dedupe-message-a','alerts@hdfcbank.net','Dedup A','high','same-bank-transaction');
+          INSERT OR IGNORE INTO imported_messages (id,user_id,provider,provider_message_id,sender,subject,confidence,dedupe_key)
+            VALUES ('ci-dedupe-b','ci-user','gmail','ci-dedupe-message-b','alerts@hdfcbank.net','Dedup B','high','same-bank-transaction');
+          SQL
+          npx wrangler d1 execute DB --local --config wrangler.jsonc --file /tmp/dedupe.sql
+          result="$(npx wrangler d1 execute DB --local --config wrangler.jsonc --command "SELECT COUNT(*) AS count FROM imported_messages WHERE user_id='ci-user' AND dedupe_key='same-bank-transaction';")"
           echo "$result" | grep -q '"count": 1'
 
       - name: Run real browser end-to-end tests
