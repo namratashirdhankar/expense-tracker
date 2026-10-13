@@ -177,12 +177,12 @@ test.describe.serial('ExpensePilot real Worker + D1 flows', () => {
     await nav.getByRole('button', { name: /Transactions/i }).click();
     const filters = page.getByRole('tablist', { name: 'Transaction filters' });
     await filters.getByRole('tab', { name: 'Income' }).click();
-    await expect(page.getByText('CI Salary')).toBeVisible();
+    await expect(page.getByText('CI Employer')).toBeVisible();
     await expect(page.getByText('CI Browser Shop')).toHaveCount(0);
     await filters.getByRole('tab', { name: 'All' }).click();
 
     await page.getByLabel('Search transactions').fill('CI Salary');
-    await expect(page.getByText('CI Salary')).toBeVisible();
+    await expect(page.getByText('CI Employer')).toBeVisible();
     await page.getByLabel('Search transactions').fill('does-not-exist');
     await expect(page.getByRole('heading', { name: 'No transactions found' })).toBeVisible();
 
