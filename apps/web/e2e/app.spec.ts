@@ -106,11 +106,11 @@ test.describe.serial('ExpensePilot real Worker + D1 flows', () => {
     );
     await page.getByRole('button', { name: 'Save' }).click();
     await saveResponse;
-    await expect(page.getByText('₹65,000')).toBeVisible();
+    await expect(page.getByText('₹65,000', { exact: true })).toBeVisible();
 
     await page.reload();
     await expect(page.getByRole('heading', { name: /Make your money/i })).toBeVisible();
-    await expect(page.getByText('₹65,000')).toBeVisible();
+    await expect(page.getByText('₹65,000', { exact: true })).toBeVisible();
 
     const dashboardResponse = await page.request.get('/dashboard');
     expect(dashboardResponse.ok()).toBeTruthy();
