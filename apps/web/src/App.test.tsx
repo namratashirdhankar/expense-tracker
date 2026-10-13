@@ -25,13 +25,13 @@ beforeEach(() => {
     gmail: { lastSyncAt:'2026-10-12T12:00:00Z', gmailConnectedAt:'2026-10-11T12:00:00Z' },
   };
   let dashboard = { income:203000, expenses:58420, investments:40000, saved:104580, receivable:1600, payable:0, pending:2, budget:80000, budgetUsedPercent:73 };
-  let review = [
-    { id:'t3', merchant:'Swiggy', description:'Swiggy', amount:1240, type:'EXPENSE', reviewStatus:'PENDING', occurredAt:'2026-10-05T12:00:00Z', category:{name:'Food'}, subcategory:{name:'Delivery'}, account:{name:'HDFC Diners'}, splits:[], importedMessage:{confidence:'high'} },
-    { id:'t4', merchant:'Bank Alert', description:'Unknown merchant', amount:900, type:'EXPENSE', reviewStatus:'PENDING', occurredAt:'2026-10-05T11:00:00Z', category:{name:'Food'}, subcategory:{name:'Dining'}, account:{name:'HDFC Diners'}, splits:[], importedMessage:{confidence:'medium'} },
+  let review:any[] = [
+    { id:'t3', merchant:'Swiggy', description:'Swiggy', amount:1240, type:'EXPENSE', reviewStatus:'PENDING', occurredAt:'2026-10-05T12:00:00Z', category:{id:'food',name:'Food',icon:'🍔'}, subcategory:{id:'delivery',name:'Delivery'}, account:{name:'HDFC Diners'}, splits:[], importedMessage:{confidence:'high'} },
+    { id:'t4', merchant:'Bank Alert', description:'Unknown merchant', amount:900, type:'EXPENSE', reviewStatus:'PENDING', occurredAt:'2026-10-05T11:00:00Z', category:{id:'food',name:'Food',icon:'🍔'}, subcategory:{id:'dining',name:'Dining'}, account:{name:'HDFC Diners'}, splits:[], importedMessage:{confidence:'medium'} },
   ];
   let transactions:any[] = [
-    { id:'t1', amount:203000, type:'INCOME', reviewStatus:'APPROVED', description:'October Salary', occurredAt:'2026-10-01T09:00:00Z', category:{name:'Salary',icon:'💼'}, subcategory:{name:'Salary'}, splits:[] },
-    { id:'t2', amount:2400, type:'FRIEND_EXPENSE', reviewStatus:'APPROVED', description:'Dinner at Toit', merchant:'TOIT', occurredAt:'2026-10-04T14:00:00Z', category:{name:'Food',icon:'🍔'}, subcategory:{name:'Dining'}, account:{name:'HDFC Diners',maskedId:'•••• 4821'}, splits:[{id:'s1',label:'Me',amount:800,isUser:true},{id:'s2',label:'Shashank',amount:800,isUser:false}] },
+    { id:'t1', amount:203000, type:'INCOME', reviewStatus:'APPROVED', description:'October Salary', occurredAt:'2026-10-01T09:00:00Z', category:{id:'salary',name:'Salary',icon:'💼'}, subcategory:{id:'salary-sub',name:'Salary'}, splits:[] },
+    { id:'t2', amount:2400, type:'FRIEND_EXPENSE', reviewStatus:'APPROVED', description:'Dinner at Toit', merchant:'TOIT', occurredAt:'2026-10-04T14:00:00Z', category:{id:'food',name:'Food',icon:'🍔'}, subcategory:{id:'dining',name:'Dining'}, account:{name:'HDFC Diners',maskedId:'•••• 4821'}, splits:[{id:'s1',label:'Me',amount:800,isUser:true},{id:'s2',label:'Shashank',amount:800,isUser:false}] },
     ...review,
   ];
   let synced = false;
@@ -44,11 +44,22 @@ beforeEach(() => {
     if (url.endsWith('/review') && method === 'GET') return jsonResponse(review);
     if (url.endsWith('/transactions') && method === 'GET') return jsonResponse(transactions);
 
+    if (url.includes('/review/') && url.endsWith('/category') && method === 'PATCH') {
+      const id = url.split('/review/')[1].split('/category')[0];
+      const body = JSON.parse(String(init?.body || '{}'));
+      const category:any = bootstrap.categories.find(item => item.id === body.categoryId);
+      const subcategory:any = category?.subcategories.find((item:any) => item.id === body.subcategoryId);
+      review = review.map(tx => tx.id === id ? {...tx,category:category?{id:category.id,name:category.name,icon:category.icon}:null,subcategory:subcategory?{id:subcategory.id,name:subcategory.name}:null} : tx);
+      transactions = transactions.map(tx => tx.id === id ? {...tx,category:category?{id:category.id,name:category.name,icon:category.icon}:null,subcategory:subcategory?{id:subcategory.id,name:subcategory.name}:null} : tx);
+      return jsonResponse({ok:true,id,categoryId:body.categoryId,subcategoryId:body.subcategoryId||null});
+    }
+
     if (url.includes('/review/') && url.endsWith('/approve') && method === 'PATCH') {
       const id = url.split('/review/')[1].split('/approve')[0];
+      const body = JSON.parse(String(init?.body || '{}'));
       const item:any = review.find(tx => tx.id === id);
       review = review.filter(tx => tx.id !== id);
-      transactions = transactions.map(tx => tx.id === id ? {...tx,reviewStatus:'APPROVED'} : tx);
+      transactions = transactions.map(tx => tx.id === id ? {...tx,reviewStatus:'APPROVED',category:body.categoryId?bootstrap.categories.find(c=>c.id===body.categoryId)||tx.category:tx.category} : tx);
       if (item) {
         dashboard = {...dashboard, expenses:dashboard.expenses + item.amount, saved:dashboard.saved - item.amount, pending:Math.max(0,dashboard.pending-1), budgetUsedPercent:Math.min(100,Math.round(((dashboard.expenses+item.amount)/dashboard.budget)*100))};
       }
@@ -58,7 +69,7 @@ beforeEach(() => {
     if (url.endsWith('/gmail/sync') && method === 'POST') {
       if (!synced) {
         synced = true;
-        const imported:any = { id:'t5', merchant:'Cafe', description:'Card transaction Cafe', amount:450, type:'EXPENSE', reviewStatus:'PENDING', occurredAt:'2026-10-06T12:00:00Z', category:{name:'Food'}, account:{name:'HDFC Diners'}, splits:[], importedMessage:{confidence:'high'} };
+        const imported:any = { id:'t5', merchant:'Cafe', description:'Card transaction Cafe', amount:450, type:'EXPENSE', reviewStatus:'PENDING', occurredAt:'2026-10-06T12:00:00Z', category:{id:'food',name:'Food',icon:'🍔'}, account:{name:'HDFC Diners'}, splits:[], importedMessage:{confidence:'high'} };
         review = [imported,...review]; transactions = [imported,...transactions]; dashboard = {...dashboard,pending:dashboard.pending+1};
         return jsonResponse({imported:1,duplicates:0,checked:10});
       }
@@ -73,7 +84,7 @@ beforeEach(() => {
 
     if (url.endsWith('/transactions') && method === 'POST') {
       const body = JSON.parse(String(init?.body || '{}'));
-      const tx:any = {id:'tx-new',amount:Number(body.amount),type:body.split?.length?'FRIEND_EXPENSE':body.type,reviewStatus:'APPROVED',description:body.description,occurredAt:'2026-10-12T12:00:00Z',category:{name:'Food'},account:body.accountId?{name:body.accountId==='axis'?'Axis Bank':'HDFC Diners'}:null,splits:body.split||[]};
+      const tx:any = {id:'tx-new',amount:Number(body.amount),type:body.split?.length?'FRIEND_EXPENSE':body.type,reviewStatus:'APPROVED',description:body.description,occurredAt:'2026-10-12T12:00:00Z',category:{id:'food',name:'Food'},account:body.accountId?{name:body.accountId==='axis'?'Axis Bank':'HDFC Diners'}:null,splits:body.split||[]};
       transactions = [tx,...transactions];
       return jsonResponse(tx,201);
     }
@@ -105,6 +116,14 @@ describe('ExpensePilot full app flows', () => {
     fireEvent.click(nav.getByRole('button', { name:/Categories/i })); expect(screen.getByRole('heading', { name:'Categories' })).toBeInTheDocument();
     fireEvent.click(nav.getByRole('button', { name:/Home/i })); expect(screen.getByText(/Make your money/i)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name:'Add transaction' })); expect(screen.getByRole('heading', { name:'Add expense' })).toBeInTheDocument();
+  });
+
+  it('tags a Review Inbox amount to a category and persists the choice', async () => {
+    render(<App />); await openTab('Review');
+    const card = screen.getByText('Swiggy').closest('.review-card') as HTMLElement;
+    fireEvent.click(within(card).getByRole('button', {name:/Travel/i}));
+    await waitFor(()=>expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/review/t3/category'),expect.objectContaining({method:'PATCH',body:expect.stringContaining('"categoryId":"travel"')})));
+    expect(within(card).getByRole('button',{name:/Travel/i})).toHaveAttribute('aria-pressed','true');
   });
 
   it('approves immediately and keeps the transaction in Transactions', async () => {
