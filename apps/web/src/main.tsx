@@ -4,6 +4,7 @@ import App from './App';
 import './styles.css';
 import './transactions.css';
 import './app-fixes.css';
+import './review.css';
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
