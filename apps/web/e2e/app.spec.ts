@@ -45,11 +45,11 @@ test.describe.serial('ExpensePilot real Worker + D1 flows', () => {
     await nav.getByRole('button', { name: /Review/i }).click();
     await expect(page.getByRole('heading', { name: /Review Inbox/i })).toBeVisible();
 
-    const reviewCard = page.locator('.review-card').filter({ hasText: 'CI Shop' });
+    const reviewCard = page.locator('.review-card').filter({ hasText: 'CI Browser Shop' });
     await expect(reviewCard).toHaveCount(1);
 
     const categorySaved = page.waitForResponse(response =>
-      response.url().includes('/review/ci-pending/category') &&
+      response.url().includes('/review/ci-e2e-pending/category') &&
       response.request().method() === 'PATCH' &&
       response.ok(),
     );
@@ -58,15 +58,15 @@ test.describe.serial('ExpensePilot real Worker + D1 flows', () => {
     await expect(reviewCard.getByRole('button', { name: /Travel/i })).toHaveAttribute('aria-pressed', 'true');
 
     const subcategorySaved = page.waitForResponse(response =>
-      response.url().includes('/review/ci-pending/category') &&
+      response.url().includes('/review/ci-e2e-pending/category') &&
       response.request().method() === 'PATCH' &&
       response.ok(),
     );
-    await reviewCard.getByLabel('Subcategory for CI Shop').selectOption('ci-cab');
+    await reviewCard.getByLabel('Subcategory for CI Browser Shop').selectOption('ci-cab');
     await subcategorySaved;
 
     const approvalResponse = page.waitForResponse(response =>
-      response.url().includes('/review/ci-pending/approve') &&
+      response.url().includes('/review/ci-e2e-pending/approve') &&
       response.request().method() === 'PATCH' &&
       response.ok(),
     );
@@ -77,19 +77,19 @@ test.describe.serial('ExpensePilot real Worker + D1 flows', () => {
     const reviewResponse = await page.request.get('/review');
     expect(reviewResponse.ok()).toBeTruthy();
     const review = await reviewResponse.json();
-    expect(review.some((tx: { id: string }) => tx.id === 'ci-pending')).toBeFalsy();
+    expect(review.some((tx: { id: string }) => tx.id === 'ci-e2e-pending')).toBeFalsy();
 
     const transactionsResponse = await page.request.get('/transactions');
     expect(transactionsResponse.ok()).toBeTruthy();
     const transactions = await transactionsResponse.json();
-    const approved = transactions.find((tx: { id: string }) => tx.id === 'ci-pending');
+    const approved = transactions.find((tx: { id: string }) => tx.id === 'ci-e2e-pending');
     expect(approved).toBeTruthy();
     expect(approved.reviewStatus).toBe('APPROVED');
     expect(approved.category?.id).toBe('ci-travel');
     expect(approved.subcategory?.id).toBe('ci-cab');
 
     await nav.getByRole('button', { name: /Transactions/i }).click();
-    const approvedCard = page.locator('.transaction-card').filter({ hasText: 'CI Shop' });
+    const approvedCard = page.locator('.transaction-card').filter({ hasText: 'CI Browser Shop' });
     await expect(approvedCard).toContainText('Travel');
     await expect(approvedCard).toContainText('Cab');
     await expect(approvedCard).toContainText('Approved');
@@ -178,7 +178,7 @@ test.describe.serial('ExpensePilot real Worker + D1 flows', () => {
     const filters = page.getByRole('tablist', { name: 'Transaction filters' });
     await filters.getByRole('tab', { name: 'Income' }).click();
     await expect(page.getByText('CI Salary')).toBeVisible();
-    await expect(page.getByText('CI Shop')).toHaveCount(0);
+    await expect(page.getByText('CI Browser Shop')).toHaveCount(0);
     await filters.getByRole('tab', { name: 'All' }).click();
 
     await page.getByLabel('Search transactions').fill('CI Salary');
