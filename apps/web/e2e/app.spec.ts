@@ -1,71 +1,196 @@
 import { expect, test } from '@playwright/test';
 
-const e2eBaseUrl = process.env.E2E_BASE_URL || 'http://127.0.0.1:5173';
+const e2eBaseUrl = process.env.E2E_BASE_URL || 'http://127.0.0.1:8787';
 
-test('working daily-use flow persists through the real API and database', async ({ page, request }) => {
-  const unique = Date.now().toString();
-  const categoryName = `E2E Personal ${unique}`;
-  const incomeDescription = `E2E income ${unique}`;
+async function authenticate(page: import('@playwright/test').Page) {
+  await page.context().addCookies([{ name: 'ep_session', value: 'ci-session', url: e2eBaseUrl }]);
+}
 
-  await page.goto('/');
-  await expect(page.getByRole('heading', { name: /Make your money/i })).toBeVisible();
-  await expect(page.getByText(/Demo mode/i)).toHaveCount(0);
+test.describe.serial('ExpensePilot real Worker + D1 flows', () => {
+  test.beforeEach(async ({ page }) => {
+    await authenticate(page);
+  });
 
-  const nav = page.locator('.bottom-nav');
+  test('loads authenticated app and keeps mobile screens aligned', async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 800 });
+    await page.goto('/');
+    await expect(page.getByRole('heading', { name: /Make your money/i })).toBeVisible();
+    await expect(page.getByText(/Demo mode/i)).toHaveCount(0);
 
-  await nav.getByRole('button', { name: /Transactions/i }).click();
-  await expect(page.getByRole('heading', { name: 'Transactions' })).toBeVisible();
-  expect(await page.locator('.transaction-card').count()).toBeGreaterThan(0);
+    const assertNoHorizontalOverflow = async () => {
+      const overflow = await page.evaluate(() => ({
+        viewport: window.innerWidth,
+        body: document.body.scrollWidth,
+        document: document.documentElement.scrollWidth,
+      }));
+      expect(overflow.body).toBeLessThanOrEqual(overflow.viewport + 1);
+      expect(overflow.document).toBeLessThanOrEqual(overflow.viewport + 1);
+    };
 
-  const transactionFilters = page.getByRole('tablist', { name: 'Transaction filters' });
-  await transactionFilters.getByRole('tab', { name: 'Income' }).click();
-  await expect(page.getByText('October Salary')).toBeVisible();
-  await transactionFilters.getByRole('tab', { name: 'All' }).click();
+    await assertNoHorizontalOverflow();
+    const nav = page.getByRole('navigation', { name: 'Main navigation' });
 
-  await nav.getByRole('button', { name: /Review/i }).click();
-  await expect(page.getByRole('heading', { name: /Review Inbox/i })).toBeVisible();
-  const reviewCards = page.locator('.review-card');
-  const reviewCountBefore = await reviewCards.count();
-  expect(reviewCountBefore).toBeGreaterThan(0);
-  const approvalResponse = page.waitForResponse(response => response.url().includes('/review/') && response.request().method() === 'PATCH' && response.ok());
-  await reviewCards.first().getByRole('button', { name: 'Approve' }).click();
-  await approvalResponse;
-  await expect(reviewCards).toHaveCount(reviewCountBefore - 1);
+    for (const tab of ['Transactions', 'Review', 'Friends', 'Categories', 'Home']) {
+      await nav.getByRole('button', { name: new RegExp(tab, 'i') }).click();
+      await assertNoHorizontalOverflow();
+    }
 
-  await nav.getByRole('button', { name: /Categories/i }).click();
-  await expect(page.getByRole('heading', { name: 'Categories' })).toBeVisible();
-  await page.getByRole('button', { name: /Add category/i }).click();
-  await page.getByPlaceholder('e.g. Family').fill(categoryName);
-  await page.getByPlaceholder('Optional').fill('9000');
-  const categoryResponse = page.waitForResponse(response => response.url().endsWith('/categories') && response.request().method() === 'POST' && response.ok());
-  await page.getByRole('button', { name: 'Create category' }).click();
-  await categoryResponse;
-  await expect(page.getByText(categoryName)).toBeVisible();
+    await expect(nav.getByRole('button', { name: 'Add transaction' })).toBeVisible();
+    await expect(page.getByRole('button', { name: /Sync bank transactions/i })).toBeVisible();
+  });
 
-  await page.getByRole('button', { name: 'Add transaction' }).click();
-  await expect(page.getByRole('heading', { name: 'Add expense' })).toBeVisible();
-  const typeTabs = page.getByRole('tablist', { name: 'Transaction type' });
-  await typeTabs.getByRole('tab', { name: 'Income' }).click();
-  await page.getByLabel('Amount').fill('1234');
-  await page.getByLabel('Description').fill(incomeDescription);
-  const transactionResponse = page.waitForResponse(response => response.url().endsWith('/transactions') && response.request().method() === 'POST' && response.ok());
-  await page.getByRole('button', { name: 'Save transaction' }).click();
-  await transactionResponse;
+  test('tags a review amount, persists the category, approves it, and never loses it', async ({ page }) => {
+    await page.goto('/');
+    const nav = page.getByRole('navigation', { name: 'Main navigation' });
+    await nav.getByRole('button', { name: /Review/i }).click();
+    await expect(page.getByRole('heading', { name: /Review Inbox/i })).toBeVisible();
 
-  await expect(page.getByRole('heading', { name: 'Transactions' })).toBeVisible();
-  await expect(page.getByText(incomeDescription)).toBeVisible();
-  await page.getByLabel('Search transactions').fill(incomeDescription);
-  await expect(page.getByText(incomeDescription)).toBeVisible();
+    const reviewCard = page.locator('.review-card').filter({ hasText: 'CI Shop' });
+    await expect(reviewCard).toHaveCount(1);
 
-  const transactionsResponse = await request.get(new URL('/transactions', e2eBaseUrl).toString());
-  expect(transactionsResponse.ok()).toBeTruthy();
-  const transactions = await transactionsResponse.json();
-  expect(transactions.some((tx: { description: string; amount: string | number }) => tx.description === incomeDescription && Number(tx.amount) === 1234)).toBeTruthy();
+    const categorySaved = page.waitForResponse(response =>
+      response.url().includes('/review/ci-pending/category') &&
+      response.request().method() === 'PATCH' &&
+      response.ok(),
+    );
+    await reviewCard.getByRole('button', { name: /Travel/i }).click();
+    await categorySaved;
+    await expect(reviewCard.getByRole('button', { name: /Travel/i })).toHaveAttribute('aria-pressed', 'true');
 
-  await nav.getByRole('button', { name: /Friends/i }).click();
-  await expect(page.getByRole('heading', { name: 'Friends' })).toBeVisible();
-  await expect(page.getByText('Shashank')).toBeVisible();
+    const subcategorySaved = page.waitForResponse(response =>
+      response.url().includes('/review/ci-pending/category') &&
+      response.request().method() === 'PATCH' &&
+      response.ok(),
+    );
+    await reviewCard.getByLabel('Subcategory for CI Shop').selectOption('ci-cab');
+    await subcategorySaved;
 
-  await nav.getByRole('button', { name: /Home/i }).click();
-  await expect(page.getByRole('heading', { name: /Make your money/i })).toBeVisible();
+    const approvalResponse = page.waitForResponse(response =>
+      response.url().includes('/review/ci-pending/approve') &&
+      response.request().method() === 'PATCH' &&
+      response.ok(),
+    );
+    await reviewCard.getByRole('button', { name: 'Approve' }).click();
+    await approvalResponse;
+    await expect(reviewCard).toHaveCount(0);
+
+    const reviewResponse = await page.request.get('/review');
+    expect(reviewResponse.ok()).toBeTruthy();
+    const review = await reviewResponse.json();
+    expect(review.some((tx: { id: string }) => tx.id === 'ci-pending')).toBeFalsy();
+
+    const transactionsResponse = await page.request.get('/transactions');
+    expect(transactionsResponse.ok()).toBeTruthy();
+    const transactions = await transactionsResponse.json();
+    const approved = transactions.find((tx: { id: string }) => tx.id === 'ci-pending');
+    expect(approved).toBeTruthy();
+    expect(approved.reviewStatus).toBe('APPROVED');
+    expect(approved.category?.id).toBe('ci-travel');
+    expect(approved.subcategory?.id).toBe('ci-cab');
+
+    await nav.getByRole('button', { name: /Transactions/i }).click();
+    const approvedCard = page.locator('.transaction-card').filter({ hasText: 'CI Shop' });
+    await expect(approvedCard).toContainText('Travel');
+    await expect(approvedCard).toContainText('Cab');
+    await expect(approvedCard).toContainText('Approved');
+  });
+
+  test('monthly spending limit survives a full reload', async ({ page }) => {
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Edit limit' }).click();
+    await page.getByLabel('Monthly spending limit').fill('65000');
+    const saveResponse = page.waitForResponse(response =>
+      response.url().endsWith('/settings/monthly-spending-limit') &&
+      response.request().method() === 'PATCH' &&
+      response.ok(),
+    );
+    await page.getByRole('button', { name: 'Save' }).click();
+    await saveResponse;
+    await expect(page.getByText('₹65,000')).toBeVisible();
+
+    await page.reload();
+    await expect(page.getByRole('heading', { name: /Make your money/i })).toBeVisible();
+    await expect(page.getByText('₹65,000')).toBeVisible();
+
+    const dashboardResponse = await page.request.get('/dashboard');
+    expect(dashboardResponse.ok()).toBeTruthy();
+    const dashboard = await dashboardResponse.json();
+    expect(Number(dashboard.budget)).toBe(65000);
+  });
+
+  test('creates a category and a manual transaction with the selected account', async ({ page }) => {
+    const unique = Date.now().toString();
+    const categoryName = `E2E Personal ${unique}`;
+    const expenseDescription = `E2E coffee ${unique}`;
+
+    await page.goto('/');
+    const nav = page.getByRole('navigation', { name: 'Main navigation' });
+
+    await nav.getByRole('button', { name: /Categories/i }).click();
+    await page.getByRole('button', { name: /Add category/i }).click();
+    await page.getByPlaceholder('e.g. Family').fill(categoryName);
+    await page.getByPlaceholder('Optional').fill('9000');
+    const categoryResponse = page.waitForResponse(response =>
+      response.url().endsWith('/categories') &&
+      response.request().method() === 'POST' &&
+      response.ok(),
+    );
+    await page.getByRole('button', { name: 'Create category' }).click();
+    await categoryResponse;
+    await expect(page.getByText(categoryName)).toBeVisible();
+
+    await nav.getByRole('button', { name: 'Add transaction' }).click();
+    await expect(page.getByRole('heading', { name: 'Add expense' })).toBeVisible();
+    await page.getByLabel('Amount').fill('432');
+    await page.getByLabel('Description').fill(expenseDescription);
+    await page.getByLabel('Category').selectOption({ label: `✨ ${categoryName}` });
+    await page.getByLabel('Payment account').selectOption('ci-hdfc');
+
+    const transactionResponse = page.waitForResponse(response =>
+      response.url().endsWith('/transactions') &&
+      response.request().method() === 'POST' &&
+      response.ok(),
+    );
+    await page.getByRole('button', { name: 'Save transaction' }).click();
+    await transactionResponse;
+
+    await expect(page.getByRole('heading', { name: 'Transactions' })).toBeVisible();
+    const transactionCard = page.locator('.transaction-card').filter({ hasText: expenseDescription });
+    await expect(transactionCard).toContainText(categoryName);
+    await expect(transactionCard).toContainText('HDFC Test');
+    await expect(transactionCard).toContainText('Approved');
+
+    const transactionsResponse = await page.request.get('/transactions');
+    expect(transactionsResponse.ok()).toBeTruthy();
+    const transactions = await transactionsResponse.json();
+    const created = transactions.find((tx: { description: string }) => tx.description === expenseDescription);
+    expect(created).toBeTruthy();
+    expect(Number(created.amount)).toBe(432);
+    expect(created.account?.id).toBe('ci-hdfc');
+    expect(created.category?.name).toBe(categoryName);
+  });
+
+  test('transaction filters, search, friends, and navigation work end to end', async ({ page }) => {
+    await page.goto('/');
+    const nav = page.getByRole('navigation', { name: 'Main navigation' });
+
+    await nav.getByRole('button', { name: /Transactions/i }).click();
+    const filters = page.getByRole('tablist', { name: 'Transaction filters' });
+    await filters.getByRole('tab', { name: 'Income' }).click();
+    await expect(page.getByText('CI Salary')).toBeVisible();
+    await expect(page.getByText('CI Shop')).toHaveCount(0);
+    await filters.getByRole('tab', { name: 'All' }).click();
+
+    await page.getByLabel('Search transactions').fill('CI Salary');
+    await expect(page.getByText('CI Salary')).toBeVisible();
+    await page.getByLabel('Search transactions').fill('does-not-exist');
+    await expect(page.getByRole('heading', { name: 'No transactions found' })).toBeVisible();
+
+    await nav.getByRole('button', { name: /Friends/i }).click();
+    await expect(page.getByRole('heading', { name: 'Friends' })).toBeVisible();
+    await expect(page.getByText('Shashank')).toBeVisible();
+
+    await nav.getByRole('button', { name: /Home/i }).click();
+    await expect(page.getByRole('heading', { name: /Make your money/i })).toBeVisible();
+  });
 });
