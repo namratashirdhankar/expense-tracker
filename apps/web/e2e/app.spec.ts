@@ -6,9 +6,21 @@ async function authenticate(page: import('@playwright/test').Page) {
   await page.context().addCookies([{ name: 'ep_session', value: 'ci-session', url: e2eBaseUrl }]);
 }
 
+async function waitForHome(page: import('@playwright/test').Page) {
+  await expect(page.getByRole('heading', { name: /Make your money/i })).toBeVisible();
+}
+
 async function openTab(page: import('@playwright/test').Page, name:string) {
   const nav = page.getByRole('navigation', { name: 'Main navigation' });
+  await expect(nav).toBeVisible();
   await nav.getByRole('button', { name: new RegExp(name, 'i') }).click();
+}
+
+async function openAdd(page: import('@playwright/test').Page) {
+  const nav = page.getByRole('navigation', { name: 'Main navigation' });
+  await expect(nav).toBeVisible();
+  await nav.getByRole('button', { name: 'Add transaction' }).click();
+  await expect(page.getByRole('heading', { name: 'Add expense' })).toBeVisible();
 }
 
 test.describe('ExpensePilot real Worker + D1 flows', () => {
@@ -17,7 +29,7 @@ test.describe('ExpensePilot real Worker + D1 flows', () => {
   test('loads authenticated app and keeps all main screens aligned', async ({ page }) => {
     await page.setViewportSize({ width: 360, height: 800 });
     await page.goto('/');
-    await expect(page.getByRole('heading', { name: /Make your money/i })).toBeVisible();
+    await waitForHome(page);
     const assertNoHorizontalOverflow = async () => {
       const overflow = await page.evaluate(() => ({ viewport: window.innerWidth, body: document.body.scrollWidth, document: document.documentElement.scrollWidth }));
       expect(overflow.body).toBeLessThanOrEqual(overflow.viewport + 1);
@@ -35,6 +47,7 @@ test.describe('ExpensePilot real Worker + D1 flows', () => {
   test('tags an imported transaction, approves it, and never loses it', async ({ page, browserName }) => {
     test.skip(browserName !== 'chromium', 'Stateful seeded Review transaction is validated once; navigation/layout runs on every browser.');
     await page.goto('/');
+    await waitForHome(page);
     await openTab(page, 'Review');
     const reviewCard = page.locator('.review-card').filter({ hasText: 'CI Browser Shop' });
     await expect(reviewCard).toHaveCount(1);
@@ -57,19 +70,24 @@ test.describe('ExpensePilot real Worker + D1 flows', () => {
 
   test('monthly spending limit survives a full reload', async ({ page }) => {
     await page.goto('/');
+    await waitForHome(page);
+    await expect(page.getByRole('button', { name: 'Edit limit' })).toBeVisible();
     await page.getByRole('button', { name: 'Edit limit' }).click();
     await page.getByLabel('Monthly spending limit').fill('65000');
     const saveResponse = page.waitForResponse(r => r.url().endsWith('/settings/monthly-spending-limit') && r.request().method() === 'PATCH' && r.ok());
     await page.getByRole('button', { name: 'Save' }).click();
     await saveResponse;
+    await expect(page.getByText('₹65,000', { exact: true })).toBeVisible();
     await page.reload();
+    await waitForHome(page);
     await expect(page.getByText('₹65,000', { exact: true })).toBeVisible();
   });
 
   test('manually adds equal and unequal splits with chosen friends', async ({ page }, testInfo) => {
     const suffix = `${testInfo.project.name}-${Date.now()}`;
     await page.goto('/');
-    await page.getByRole('button', { name: 'Add transaction' }).click();
+    await waitForHome(page);
+    await openAdd(page);
     await page.getByLabel('Amount').fill('900');
     await page.getByLabel('Description').fill(`Equal split ${suffix}`);
     await page.getByLabel('Split with friends').check();
@@ -77,12 +95,15 @@ test.describe('ExpensePilot real Worker + D1 flows', () => {
     await page.getByLabel('Include Om').check();
     await expect(page.locator('.split-person')).toHaveCount(3);
     const equalResponse = page.waitForResponse(r => r.url().endsWith('/transactions') && r.request().method() === 'POST' && r.ok());
-    await page.getByRole('button', { name: 'Save transaction' }).click();
+    const firstSave = page.getByRole('button', { name: 'Save transaction' });
+    await expect(firstSave).toBeEnabled();
+    await firstSave.click();
     const equalTx = await (await equalResponse).json();
     expect(equalTx.splits).toHaveLength(3);
     expect(equalTx.splits.reduce((sum:number,s:any)=>sum+Number(s.amount),0)).toBe(900);
+    await expect(page.getByRole('heading', { name: 'Transactions' })).toBeVisible();
 
-    await page.getByRole('button', { name: 'Add transaction' }).click();
+    await openAdd(page);
     await page.getByLabel('Amount').fill('1000');
     await page.getByLabel('Description').fill(`Unequal split ${suffix}`);
     await page.getByLabel('Split with friends').check();
@@ -94,29 +115,38 @@ test.describe('ExpensePilot real Worker + D1 flows', () => {
     await page.getByLabel('Split amount for Priya').fill('450');
     await page.getByLabel('Who paid').selectOption('ci-friend');
     const unequalResponse = page.waitForResponse(r => r.url().endsWith('/transactions') && r.request().method() === 'POST' && r.ok());
-    await page.getByRole('button', { name: 'Save transaction' }).click();
+    const secondSave = page.getByRole('button', { name: 'Save transaction' });
+    await expect(secondSave).toBeEnabled();
+    await secondSave.click();
     const unequalTx = await (await unequalResponse).json();
     expect(unequalTx.paidByFriendId).toBe('ci-friend');
     expect(unequalTx.splits.find((s:any)=>s.isUser).amount).toBe(250);
+    await expect(page.getByRole('heading', { name: 'Transactions' })).toBeVisible();
   });
 
   test('creates a proper account-to-account transfer', async ({ page }, testInfo) => {
     const description = `Transfer ${testInfo.project.name} ${Date.now()}`;
     await page.goto('/');
-    await page.getByRole('button', { name: 'Add transaction' }).click();
+    await waitForHome(page);
+    await openAdd(page);
     await page.getByRole('tab', { name: 'Transfer' }).click();
+    await expect(page.getByRole('heading', { name: 'Add transfer' })).toBeVisible();
     await page.getByLabel('Amount').fill('5000');
     await page.getByLabel('Description').fill(description);
     await page.getByLabel('From account').selectOption('ci-hdfc');
     await page.getByLabel('To account').selectOption('ci-axis');
     const response = page.waitForResponse(r => r.url().endsWith('/transactions') && r.request().method() === 'POST' && r.ok());
-    await page.getByRole('button', { name: 'Save transaction' }).click();
+    const save = page.getByRole('button', { name: 'Save transaction' });
+    await expect(save).toBeEnabled();
+    await save.click();
     const tx = await (await response).json();
     expect(tx.type).toBe('TRANSFER');
     expect(tx.account.id).toBe('ci-hdfc');
     expect(tx.transferAccount.id).toBe('ci-axis');
+    await expect(page.getByRole('heading', { name: 'Transactions' })).toBeVisible();
     const card = page.locator('.transaction-card').filter({ hasText: description });
     await expect(card).toContainText('HDFC Test → Axis Test');
+    await expect(card).toContainText('↔');
   });
 
   test('adds a friend contact and creates WhatsApp and SMS payment reminders', async ({ page }, testInfo) => {
@@ -131,6 +161,7 @@ test.describe('ExpensePilot real Worker + D1 flows', () => {
     } });
     expect(splitResponse.ok()).toBeTruthy();
     await page.goto('/');
+    await waitForHome(page);
     await openTab(page, 'Friends');
     const friendRow = page.locator('.friend-list article').filter({ hasText: friendName });
     await expect(friendRow).toContainText('₹300');
@@ -145,12 +176,14 @@ test.describe('ExpensePilot real Worker + D1 flows', () => {
       expect(response.ok()).toBeTruthy();
     }
     await page.goto('/');
+    await waitForHome(page);
     await openTab(page, 'Transactions');
     await expect(page.getByText(/Page 1 of/)).toBeVisible();
     await page.getByLabel('Sort transactions').selectOption('amount-desc');
     await page.getByLabel('Search transactions').fill(`Page item ${suffix} 11`);
     await expect(page.getByText(`Page item ${suffix} 11`)).toBeVisible();
     await page.getByLabel('Search transactions').fill('');
+    await expect(page.getByRole('button', { name: 'Next →' })).toBeEnabled();
     await page.getByRole('button', { name: 'Next →' }).click();
     await expect(page.getByText(/Page 2 of/)).toBeVisible();
     const exportResponse = await page.request.get('/transactions/export.csv');
@@ -162,8 +195,9 @@ test.describe('ExpensePilot real Worker + D1 flows', () => {
 
   test('Gmail sync button fails safely when CI has no real Google refresh token', async ({ page }) => {
     await page.goto('/');
+    await waitForHome(page);
     await page.getByRole('button', { name: /Sync bank transactions/i }).click();
     await expect(page.getByRole('status')).toContainText(/Gmail is not connected|Google/i);
-    await expect(page.getByRole('heading', { name: /Make your money/i })).toBeVisible();
+    await waitForHome(page);
   });
 });
