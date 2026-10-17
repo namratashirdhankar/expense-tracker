@@ -46,6 +46,61 @@ async function getLimit(env: Env, userId: string) {
   return row?.monthlySpendingLimit == null ? null : Number(row.monthlySpendingLimit);
 }
 
+async function categoriesForUser(env: Env, userId: string) {
+  const categories = (await env.DB.prepare(`
+    SELECT id, name, icon, kind, monthly_limit AS monthlyLimit
+    FROM categories WHERE user_id = ? AND archived = 0 ORDER BY name
+  `).bind(userId).all<Row>()).results;
+  for (const category of categories) {
+    category.subcategories = (await env.DB.prepare(`
+      SELECT id, name, monthly_limit AS monthlyLimit
+      FROM subcategories WHERE category_id = ? ORDER BY name
+    `).bind(category.id).all<Row>()).results;
+  }
+  return categories;
+}
+
+async function friendsForUser(env: Env, userId: string) {
+  const rows = (await env.DB.prepare(`
+    SELECT f.id, f.name, f.email, f.phone, f.avatar_seed AS avatarSeed,
+      COALESCE((
+        SELECT SUM(ts.amount)
+        FROM transaction_splits ts
+        JOIN transactions t ON t.id = ts.transaction_id
+        WHERE ts.friend_id = f.id
+          AND t.user_id = f.user_id
+          AND t.review_status = 'APPROVED'
+          AND t.type = 'FRIEND_EXPENSE'
+          AND t.paid_by_friend_id IS NULL
+      ), 0) - COALESCE((
+        SELECT SUM(us.amount)
+        FROM transactions t
+        JOIN transaction_splits us ON us.transaction_id = t.id AND us.is_user = 1
+        WHERE t.user_id = f.user_id
+          AND t.review_status = 'APPROVED'
+          AND t.type = 'FRIEND_EXPENSE'
+          AND t.paid_by_friend_id = f.id
+      ), 0) AS balance
+    FROM friends f
+    WHERE f.user_id = ?
+    ORDER BY f.name
+  `).bind(userId).all<Row>()).results;
+
+  return rows.map(row => {
+    const balance = Number(row.balance || 0);
+    return {
+      id: row.id,
+      name: row.name,
+      email: row.email || null,
+      phone: row.phone || null,
+      avatarSeed: row.avatarSeed || row.name,
+      balance,
+      owed: Math.max(0, balance),
+      owes: Math.max(0, -balance),
+    };
+  });
+}
+
 async function transactionsForUser(env: Env, userId: string, reviewStatus?: string) {
   const txSql = `
     SELECT
@@ -54,11 +109,15 @@ async function transactionsForUser(env: Env, userId: string, reviewStatus?: stri
       t.category_id, c.name AS category_name, c.icon AS category_icon,
       t.subcategory_id, s.name AS subcategory_name,
       t.account_id, a.name AS account_name, a.masked_id AS account_masked_id,
+      t.transfer_account_id, ta.name AS transfer_account_name, ta.masked_id AS transfer_account_masked_id,
+      t.paid_by_friend_id, pf.name AS payer_name,
       im.confidence AS import_confidence, im.sender AS import_sender, im.subject AS import_subject
     FROM transactions t
     LEFT JOIN categories c ON c.id = t.category_id
     LEFT JOIN subcategories s ON s.id = t.subcategory_id
     LEFT JOIN accounts a ON a.id = t.account_id
+    LEFT JOIN accounts ta ON ta.id = t.transfer_account_id
+    LEFT JOIN friends pf ON pf.id = t.paid_by_friend_id
     LEFT JOIN imported_messages im ON im.transaction_id = t.id
     WHERE t.user_id = ? ${reviewStatus ? 'AND t.review_status = ?' : ''}
     ORDER BY t.occurred_at DESC, t.created_at DESC
@@ -110,6 +169,9 @@ async function transactionsForUser(env: Env, userId: string, reviewStatus?: stri
     category: row.category_id ? { id: row.category_id, name: row.category_name, icon: row.category_icon } : null,
     subcategory: row.subcategory_id ? { id: row.subcategory_id, name: row.subcategory_name } : null,
     account: row.account_id ? { id: row.account_id, name: row.account_name, maskedId: row.account_masked_id } : null,
+    transferAccount: row.transfer_account_id ? { id: row.transfer_account_id, name: row.transfer_account_name, maskedId: row.transfer_account_masked_id } : null,
+    paidByFriendId: row.paid_by_friend_id || null,
+    payer: row.paid_by_friend_id ? { id: row.paid_by_friend_id, name: row.payer_name } : null,
     splits: splitMap.get(row.id) || [],
     ...(row.import_confidence ? { importedMessage: { confidence: row.import_confidence, sender: row.import_sender, subject: row.import_subject } } : {}),
   }));
@@ -127,18 +189,21 @@ async function dashboardForUser(env: Env, userId: string) {
   `).bind(userId).first<Row>();
 
   const shared = await env.DB.prepare(`
-    SELECT
-      COALESCE(SUM(CASE WHEN ts.is_user = 1 THEN ts.amount ELSE 0 END), 0) AS my_expense,
-      COALESCE(SUM(CASE WHEN ts.is_user = 0 THEN ts.amount ELSE 0 END), 0) AS receivable
+    SELECT COALESCE(SUM(ts.amount), 0) AS my_expense
     FROM transaction_splits ts
     JOIN transactions t ON t.id = ts.transaction_id
-    WHERE t.user_id = ? AND t.review_status = 'APPROVED' AND t.type = 'FRIEND_EXPENSE'
+    WHERE t.user_id = ?
+      AND t.review_status = 'APPROVED'
+      AND t.type = 'FRIEND_EXPENSE'
+      AND ts.is_user = 1
   `).bind(userId).first<Row>();
 
+  const friends = await friendsForUser(env, userId);
+  const receivable = friends.reduce((sum, friend) => sum + Number(friend.owed || 0), 0);
+  const payable = friends.reduce((sum, friend) => sum + Number(friend.owes || 0), 0);
   const income = Number(summary?.income || 0);
   const expenses = Number(summary?.direct_expenses || 0) + Number(shared?.my_expense || 0);
   const investments = Number(summary?.investments || 0);
-  const receivable = Number(shared?.receivable || 0);
   const pending = Number(summary?.pending || 0);
   const storedLimit = await getLimit(env, userId);
   const budget = storedLimit ?? 80000;
@@ -149,7 +214,7 @@ async function dashboardForUser(env: Env, userId: string) {
     investments,
     saved: income - expenses - investments,
     receivable,
-    payable: 0,
+    payable,
     pending,
     budget,
     budgetUsedPercent: budget > 0 ? Math.min(100, Math.round((expenses / budget) * 100)) : 0,
@@ -174,15 +239,32 @@ async function validateReviewCategory(env: Env, userId: string, categoryId: stri
   return { categoryId, subcategoryId: subcategoryId || null };
 }
 
+async function accountOwnedByUser(env: Env, userId: string, accountId: string) {
+  return env.DB.prepare('SELECT id FROM accounts WHERE id = ? AND user_id = ? AND active = 1').bind(accountId, userId).first<Row>();
+}
+
+async function friendOwnedByUser(env: Env, userId: string, friendId: string) {
+  return env.DB.prepare('SELECT id, name FROM friends WHERE id = ? AND user_id = ?').bind(friendId, userId).first<Row>();
+}
+
+function csvCell(value: unknown) {
+  const text = value == null ? '' : String(value);
+  return `"${text.replaceAll('"', '""')}"`;
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     const path = url.pathname;
 
-    const intercepted = path === '/dashboard'
+    const intercepted = path === '/bootstrap'
+      || path === '/dashboard'
       || path === '/transactions'
+      || path === '/transactions/export.csv'
       || path === '/review'
+      || path === '/friends'
       || path === '/settings/monthly-spending-limit'
+      || /^\/friends\/[^/]+$/.test(path)
       || /^\/review\/[^/]+\/approve$/.test(path)
       || /^\/review\/[^/]+\/category$/.test(path);
 
@@ -192,8 +274,150 @@ export default {
       const userId = await userIdForRequest(request, env);
       if (!userId) return json({ error: 'Authentication required' }, 401);
 
+      if (request.method === 'GET' && path === '/bootstrap') {
+        const [user, categories, accounts, friends, auth] = await Promise.all([
+          env.DB.prepare(`
+            SELECT u.name, u.email, ua.picture_url AS picture
+            FROM users u LEFT JOIN user_auth ua ON ua.user_id = u.id
+            WHERE u.id = ?
+          `).bind(userId).first<Row>(),
+          categoriesForUser(env, userId),
+          env.DB.prepare(`
+            SELECT id, name, type, provider, masked_id AS maskedId
+            FROM accounts WHERE user_id = ? AND active = 1 ORDER BY name
+          `).bind(userId).all<Row>().then(result => result.results),
+          friendsForUser(env, userId),
+          env.DB.prepare(`
+            SELECT last_sync_at AS lastSyncAt, gmail_connected_at AS gmailConnectedAt
+            FROM user_auth WHERE user_id = ?
+          `).bind(userId).first<Row>(),
+        ]);
+        return json({ user: user || { name: 'User' }, categories, accounts, friends, gmail: auth || null });
+      }
+
       if (request.method === 'GET' && path === '/transactions') {
         return json(await transactionsForUser(env, userId));
+      }
+
+      if (request.method === 'GET' && path === '/transactions/export.csv') {
+        const transactions = await transactionsForUser(env, userId);
+        const rows = [
+          ['Date','Type','Status','Description','Merchant','Amount','Category','Subcategory','From account','To account','Paid by','Split details'],
+          ...transactions.map(tx => [
+            tx.occurredAt,
+            tx.type,
+            tx.reviewStatus,
+            tx.description,
+            tx.merchant || '',
+            tx.amount,
+            tx.category?.name || '',
+            tx.subcategory?.name || '',
+            tx.account?.name || '',
+            tx.transferAccount?.name || '',
+            tx.payer?.name || 'Me',
+            tx.splits.map((split: any) => `${split.label}: ${split.amount}`).join(' | '),
+          ]),
+        ];
+        const csv = rows.map(row => row.map(csvCell).join(',')).join('\r\n');
+        return new Response('\uFEFF' + csv, {
+          status: 200,
+          headers: {
+            'content-type': 'text/csv; charset=utf-8',
+            'content-disposition': `attachment; filename="expensepilot-transactions-${new Date().toISOString().slice(0, 10)}.csv"`,
+            'cache-control': 'no-store',
+          },
+        });
+      }
+
+      if (request.method === 'POST' && path === '/transactions') {
+        const body: any = await request.json().catch(() => ({}));
+        const amount = Number(body.amount);
+        const description = String(body.description || '').trim();
+        const requestedType = String(body.type || 'EXPENSE').toUpperCase();
+        if (!Number.isFinite(amount) || amount <= 0) return json({ error: 'Enter a valid amount.' }, 400);
+        if (!description) return json({ error: 'Add a description.' }, 400);
+        if (!['EXPENSE','INCOME','INVESTMENT','TRANSFER'].includes(requestedType)) return json({ error: 'Invalid transaction type.' }, 400);
+
+        const categoryId = body.categoryId ? String(body.categoryId) : null;
+        const subcategoryId = body.subcategoryId ? String(body.subcategoryId) : null;
+        if (categoryId) {
+          const validated = await validateReviewCategory(env, userId, categoryId, subcategoryId);
+          if ('error' in validated) return validated.error;
+        }
+
+        const accountId = body.accountId ? String(body.accountId) : null;
+        if (accountId && !await accountOwnedByUser(env, userId, accountId)) return json({ error: 'Payment account not found.' }, 400);
+
+        const transferAccountId = body.transferAccountId ? String(body.transferAccountId) : null;
+        if (requestedType === 'TRANSFER') {
+          if (!accountId || !transferAccountId) return json({ error: 'Choose both From and To accounts for a transfer.' }, 400);
+          if (accountId === transferAccountId) return json({ error: 'From and To accounts must be different.' }, 400);
+          if (!await accountOwnedByUser(env, userId, transferAccountId)) return json({ error: 'Destination account not found.' }, 400);
+        }
+
+        const rawSplits = Array.isArray(body.split) ? body.split : [];
+        const hasSplit = requestedType === 'EXPENSE' && rawSplits.length > 0;
+        let type = requestedType;
+        let paidByFriendId: string | null = null;
+        const normalizedSplits: any[] = [];
+
+        if (hasSplit) {
+          type = 'FRIEND_EXPENSE';
+          let userSplitCount = 0;
+          let splitTotal = 0;
+          const friendIds = new Set<string>();
+          for (const split of rawSplits) {
+            const splitAmount = Number(split.amount);
+            if (!Number.isFinite(splitAmount) || splitAmount < 0) return json({ error: 'Every split amount must be valid.' }, 400);
+            const isUser = Boolean(split.isUser);
+            const friendId = split.friendId ? String(split.friendId) : null;
+            if (isUser) {
+              userSplitCount += 1;
+              normalizedSplits.push({ label: 'Me', amount: splitAmount, isUser: true, friendId: null });
+            } else {
+              if (!friendId) return json({ error: 'Each friend split must identify a friend.' }, 400);
+              if (friendIds.has(friendId)) return json({ error: 'A friend can only appear once in a split.' }, 400);
+              const friend = await friendOwnedByUser(env, userId, friendId);
+              if (!friend) return json({ error: 'Split friend not found.' }, 400);
+              friendIds.add(friendId);
+              normalizedSplits.push({ label: friend.name, amount: splitAmount, isUser: false, friendId });
+            }
+            splitTotal += splitAmount;
+          }
+          if (userSplitCount !== 1) return json({ error: 'A split must include your share exactly once.' }, 400);
+          if (Math.abs(splitTotal - amount) > 0.01) return json({ error: 'Split amounts must add up to the transaction total.' }, 400);
+
+          if (body.paidByFriendId) {
+            paidByFriendId = String(body.paidByFriendId);
+            if (!friendIds.has(paidByFriendId)) return json({ error: 'The friend who paid must be included in this split.' }, 400);
+          }
+        } else if (body.paidByFriendId) {
+          return json({ error: 'A friend payer can only be used on a split expense.' }, 400);
+        }
+
+        const id = crypto.randomUUID();
+        const now = new Date().toISOString();
+        const insert = env.DB.prepare(`
+          INSERT INTO transactions (
+            id, user_id, amount, currency, type, review_status, description, merchant, occurred_at,
+            category_id, subcategory_id, account_id, transfer_account_id, paid_by_friend_id,
+            note, created_at, updated_at
+          ) VALUES (?, ?, ?, 'INR', ?, 'APPROVED', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).bind(
+          id, userId, amount, type, description, body.merchant || null, body.occurredAt || now,
+          categoryId, subcategoryId, paidByFriendId ? null : accountId, requestedType === 'TRANSFER' ? transferAccountId : null,
+          paidByFriendId, body.note || null, now, now,
+        );
+        const statements = [insert];
+        for (const split of normalizedSplits) {
+          statements.push(env.DB.prepare(`
+            INSERT INTO transaction_splits (id, transaction_id, friend_id, label, amount, is_user)
+            VALUES (?, ?, ?, ?, ?, ?)
+          `).bind(crypto.randomUUID(), id, split.friendId, split.label, split.amount, split.isUser ? 1 : 0));
+        }
+        await env.DB.batch(statements);
+        const created = (await transactionsForUser(env, userId)).find(tx => tx.id === id);
+        return json(created, 201);
       }
 
       if (request.method === 'GET' && path === '/review') {
@@ -202,6 +426,46 @@ export default {
 
       if (request.method === 'GET' && path === '/dashboard') {
         return json(await dashboardForUser(env, userId));
+      }
+
+      if (request.method === 'GET' && path === '/friends') {
+        return json(await friendsForUser(env, userId));
+      }
+
+      if (request.method === 'POST' && path === '/friends') {
+        const body: any = await request.json().catch(() => ({}));
+        const name = String(body.name || '').trim();
+        const phone = String(body.phone || '').trim() || null;
+        const email = String(body.email || '').trim() || null;
+        if (!name) return json({ error: 'Friend name is required.' }, 400);
+        const id = crypto.randomUUID();
+        await env.DB.prepare(`
+          INSERT INTO friends (id, user_id, name, email, phone, avatar_seed)
+          VALUES (?, ?, ?, ?, ?, ?)
+        `).bind(id, userId, name, email, phone, name).run();
+        const friends = await friendsForUser(env, userId);
+        return json(friends.find(friend => friend.id === id), 201);
+      }
+
+      const friendMatch = path.match(/^\/friends\/([^/]+)$/);
+      if (request.method === 'PATCH' && friendMatch) {
+        const id = decodeURIComponent(friendMatch[1]);
+        const existing = await friendOwnedByUser(env, userId, id);
+        if (!existing) return json({ error: 'Friend not found.' }, 404);
+        const body: any = await request.json().catch(() => ({}));
+        const name = body.name == null ? null : String(body.name).trim();
+        const phone = body.phone == null ? null : String(body.phone).trim();
+        const email = body.email == null ? null : String(body.email).trim();
+        if (name === '') return json({ error: 'Friend name cannot be empty.' }, 400);
+        await env.DB.prepare(`
+          UPDATE friends SET
+            name = COALESCE(?, name),
+            phone = CASE WHEN ? IS NULL THEN phone ELSE ? END,
+            email = CASE WHEN ? IS NULL THEN email ELSE ? END
+          WHERE id = ? AND user_id = ?
+        `).bind(name, body.phone == null ? null : 'set', phone || null, body.email == null ? null : 'set', email || null, id, userId).run();
+        const friends = await friendsForUser(env, userId);
+        return json(friends.find(friend => friend.id === id));
       }
 
       const categoryMatch = path.match(/^\/review\/([^/]+)\/category$/);
