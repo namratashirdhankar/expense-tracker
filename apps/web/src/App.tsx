@@ -4,7 +4,7 @@ const API = import.meta.env.VITE_API_URL ?? '.';
 const apiUrl = (path:string) => API === '.' ? `.${path}` : `${API.replace(/\/$/, '')}${path}`;
 
 type Category = { id:string; name:string; icon?:string; kind?:string; monthlyLimit?:number|null; subcategories:{id:string;name:string;monthlyLimit?:number|null}[] };
-type Friend = { id:string; name:string; owed?:number };
+type Friend = { id:string; name:string; email?:string|null; phone?:string|null; balance?:number; owed?:number; owes?:number };
 type Account = { id:string; name:string; maskedId?:string; provider?:string };
 type Bootstrap = {
   user:{name:string;email?:string;picture?:string|null};
@@ -28,11 +28,13 @@ type Transaction = {
   category?:{id?:string;name:string;icon?:string}|null;
   subcategory?:{id?:string;name:string}|null;
   account?:{id?:string;name:string;maskedId?:string}|null;
+  transferAccount?:{id?:string;name:string;maskedId?:string}|null;
+  paidByFriendId?:string|null;
+  payer?:{id:string;name:string}|null;
   splits?:Split[];
 };
 type ReviewItem = Transaction & { importedMessage?:{confidence?:string;sender?:string;subject?:string} };
 type AppTab = 'home'|'transactions'|'review'|'add'|'friends'|'categories';
-
 type SyncResult = { imported?:number; duplicates?:number; alreadyImported?:number; unparsed?:number; ignoredNonBank?:number; checked?:number; candidateMessages?:number; error?:string };
 
 const emptyDashboard: Dashboard = { income:0, expenses:0, investments:0, saved:0, receivable:0, payable:0, pending:0, budget:80000, budgetUsedPercent:0 };
@@ -46,8 +48,9 @@ async function requestJson<T>(path:string, init?:RequestInit):Promise<T> {
   return body as T;
 }
 
-function applyApprovedTransaction(dashboard:Dashboard, tx:Transaction, direction:1|-1):Dashboard {
-  const next = {...dashboard, pending:Math.max(0, dashboard.pending - direction)};
+function applyApprovedTransaction(dashboard:Dashboard, tx:Transaction, direction:1|-1, adjustPending=false):Dashboard {
+  const next = {...dashboard};
+  if (adjustPending) next.pending = Math.max(0, next.pending - direction);
   const amount = Number(tx.amount) || 0;
   if (tx.type === 'INCOME') next.income += direction * amount;
   if (tx.type === 'INVESTMENT') next.investments += direction * amount;
@@ -56,7 +59,8 @@ function applyApprovedTransaction(dashboard:Dashboard, tx:Transaction, direction
     const mySplit = tx.splits?.find(split => split.isUser);
     const myAmount = mySplit ? Number(mySplit.amount) : amount;
     next.expenses += direction * myAmount;
-    next.receivable += direction * (tx.splits || []).filter(split => !split.isUser).reduce((sum, split) => sum + Number(split.amount), 0);
+    if (tx.paidByFriendId) next.payable += direction * myAmount;
+    else next.receivable += direction * (tx.splits || []).filter(split => !split.isUser).reduce((sum, split) => sum + Number(split.amount), 0);
   }
   next.saved = next.income - next.expenses - next.investments;
   next.budgetUsedPercent = next.budget > 0 ? Math.min(100, Math.round((next.expenses / next.budget) * 100)) : 0;
@@ -89,11 +93,7 @@ function App() {
         requestJson<ReviewItem[]>('/review'),
         requestJson<Transaction[]>('/transactions'),
       ]);
-      setBoot(b);
-      setDashboard(d);
-      setReview(r);
-      setTransactions(t);
-      setError('');
+      setBoot(b); setDashboard(d); setReview(r); setTransactions(t); setError('');
       return true;
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Unable to load your data.');
@@ -117,7 +117,7 @@ function App() {
       setStatus(imported > 0
         ? `${imported} new transaction${imported === 1 ? '' : 's'} added to Review.${duplicates ? ` ${duplicates} duplicate${duplicates === 1 ? '' : 's'} skipped.` : ''}`
         : `Sync complete. No new bank transactions.${ignored ? ` ${ignored} non-bank email${ignored === 1 ? '' : 's'} ignored.` : ''}`);
-      void loadAll(false);
+      await loadAll(false);
     } catch (cause) {
       setStatus(cause instanceof Error ? cause.message : 'Unable to sync Gmail.');
     } finally {
@@ -148,8 +148,7 @@ function App() {
     const previous = tagQueues.current.get(id) || Promise.resolve();
     const task = previous.catch(() => undefined).then(async () => {
       await requestJson<{ok:boolean}>('/review/' + encodeURIComponent(id) + '/category', {
-        method:'PATCH',
-        headers:{'content-type':'application/json'},
+        method:'PATCH', headers:{'content-type':'application/json'},
         body:JSON.stringify({ categoryId, subcategoryId:subcategoryId || null }),
       });
     });
@@ -160,9 +159,7 @@ function App() {
       setStatus(cause instanceof Error ? cause.message : 'Could not save category.');
       void loadAll(false);
     }).finally(() => {
-      if (tagVersions.current[id] === version) {
-        setTagging(current => { const next = new Set(current); next.delete(id); return next; });
-      }
+      if (tagVersions.current[id] === version) setTagging(current => { const next = new Set(current); next.delete(id); return next; });
       if (tagQueues.current.get(id) === task) tagQueues.current.delete(id);
     });
   };
@@ -171,15 +168,11 @@ function App() {
     if (approving.has(id)) return;
     const item = review.find(tx => tx.id === id);
     if (!item) return;
-
     const finalCategoryId = categoryId || item.category?.id || '';
     const finalSubcategoryId = subcategoryId ?? item.subcategory?.id ?? '';
     const selectedCategory = finalCategoryId ? boot?.categories.find(category => category.id === finalCategoryId) : undefined;
-    const selectedSubcategory = selectedCategory && finalSubcategoryId
-      ? selectedCategory.subcategories.find(subcategory => subcategory.id === finalSubcategoryId)
-      : undefined;
-    const approvedItem:ReviewItem = {
-      ...item,
+    const selectedSubcategory = selectedCategory && finalSubcategoryId ? selectedCategory.subcategories.find(subcategory => subcategory.id === finalSubcategoryId) : undefined;
+    const approvedItem:ReviewItem = {...item,
       category:selectedCategory ? { id:selectedCategory.id, name:selectedCategory.name, icon:selectedCategory.icon } : item.category,
       subcategory:selectedSubcategory ? { id:selectedSubcategory.id, name:selectedSubcategory.name } : (finalSubcategoryId ? item.subcategory : null),
     };
@@ -188,12 +181,11 @@ function App() {
     setStatus('');
     setReview(current => current.filter(tx => tx.id !== id));
     setTransactions(current => current.map(tx => tx.id === id ? {...tx, reviewStatus:'APPROVED', category:approvedItem.category, subcategory:approvedItem.subcategory} : tx));
-    setDashboard(current => applyApprovedTransaction(current, approvedItem, 1));
+    setDashboard(current => applyApprovedTransaction(current, approvedItem, 1, true));
 
     try {
       await requestJson<{ok:boolean}>('/review/' + encodeURIComponent(id) + '/approve', {
-        method:'PATCH',
-        headers:{'content-type':'application/json'},
+        method:'PATCH', headers:{'content-type':'application/json'},
         body:JSON.stringify({ categoryId:finalCategoryId || null, subcategoryId:finalSubcategoryId || null }),
       });
       setStatus('Transaction approved and category saved.');
@@ -201,7 +193,7 @@ function App() {
     } catch (cause) {
       setReview(current => current.some(tx => tx.id === item.id) ? current : [item, ...current]);
       setTransactions(current => current.map(tx => tx.id === id ? {...tx, reviewStatus:'PENDING', category:item.category, subcategory:item.subcategory} : tx));
-      setDashboard(current => applyApprovedTransaction(current, approvedItem, -1));
+      setDashboard(current => applyApprovedTransaction(current, approvedItem, -1, true));
       setStatus(cause instanceof Error ? cause.message : 'Could not approve transaction.');
     } finally {
       setApproving(current => { const next = new Set(current); next.delete(id); return next; });
@@ -211,299 +203,128 @@ function App() {
   const saveLimit = async (limit:number) => {
     if (!Number.isFinite(limit) || limit <= 0) throw new Error('Enter a valid monthly spending limit.');
     const previous = dashboard;
-    const optimistic = {
-      ...dashboard,
-      budget:limit,
-      budgetUsedPercent:Math.min(100, Math.round((dashboard.expenses / limit) * 100)),
-    };
-    setDashboard(optimistic);
-    setSavingLimit(true);
-    setStatus('');
+    setDashboard({...dashboard,budget:limit,budgetUsedPercent:Math.min(100,Math.round((dashboard.expenses/limit)*100))});
+    setSavingLimit(true); setStatus('');
     try {
       const result = await requestJson<{monthlySpendingLimit:number}>('/settings/monthly-spending-limit', {
-        method:'PATCH',
-        headers:{'content-type':'application/json'},
-        body:JSON.stringify({ monthlySpendingLimit:limit }),
+        method:'PATCH', headers:{'content-type':'application/json'}, body:JSON.stringify({ monthlySpendingLimit:limit }),
       });
       const persisted = Number(result.monthlySpendingLimit);
-      setDashboard(current => ({
-        ...current,
-        budget:persisted,
-        budgetUsedPercent:persisted > 0 ? Math.min(100, Math.round((current.expenses / persisted) * 100)) : 0,
-      }));
+      setDashboard(current => ({...current,budget:persisted,budgetUsedPercent:persisted>0?Math.min(100,Math.round((current.expenses/persisted)*100)):0}));
       setStatus('Monthly spending limit saved.');
-    } catch (cause) {
-      setDashboard(previous);
-      throw cause;
-    } finally {
-      setSavingLimit(false);
-    }
+    } catch (cause) { setDashboard(previous); throw cause; }
+    finally { setSavingLimit(false); }
   };
 
   const transactionCreated = (transaction:Transaction) => {
     setTransactions(current => [transaction, ...current.filter(item => item.id !== transaction.id)]);
-    setDashboard(current => applyApprovedTransaction({...current, pending:current.pending + 1}, transaction, 1));
-    setTab('transactions');
-    setStatus('Transaction saved.');
-    void loadAll(false);
+    setDashboard(current => applyApprovedTransaction(current, transaction, 1));
+    setTab('transactions'); setStatus('Transaction saved.'); void loadAll(false);
   };
 
   const categoryCreated = (category:Category) => {
-    setBoot(current => current ? ({
-      ...current,
-      categories:[...current.categories.filter(item => item.id !== category.id), category].sort((a,b) => a.name.localeCompare(b.name)),
-    }) : current);
+    setBoot(current => current ? ({...current,categories:[...current.categories.filter(item => item.id !== category.id),category].sort((a,b)=>a.name.localeCompare(b.name))}) : current);
     setStatus('Category created.');
   };
 
   if (loading && !boot) return <LoadingShell />;
-
-  if (!boot) {
-    return <div className="app-shell"><main className="screen"><section className="empty app-error">⚠️<h3>Could not load ExpensePilot</h3><p>{error || 'Please try again.'}</p><button className="primary-wide" onClick={()=>void loadAll(true)}>Try again</button></section></main></div>;
-  }
+  if (!boot) return <div className="app-shell"><main className="screen"><section className="empty app-error">⚠️<h3>Could not load ExpensePilot</h3><p>{error || 'Please try again.'}</p><button className="primary-wide" onClick={()=>void loadAll(true)}>Try again</button></section></main></div>;
 
   const initial = boot.user.name?.trim()?.[0]?.toUpperCase() || 'U';
-
-  return (
-    <div className="app-shell">
-      <div className="blob blob-a" /><div className="blob blob-b" /><div className="blob blob-c" />
-      <header className="brandbar">
-        <div className="brand-copy"><div className="brand">Expense<span>Pilot</span></div><div className="tagline">Small spends. Brighter tomorrows.</div></div>
-        <div className="header-actions">
-          <button className="sync-button" type="button" onClick={()=>void syncEmail(false)} disabled={syncing} aria-label="Sync bank transactions from Gmail">{syncing ? '↻ Syncing…' : '↻ Sync'}</button>
-          <div className="avatar" title={boot.user.name}>{initial}</div>
-        </div>
-      </header>
-
-      {(status || error) && <div className={'app-status '+(error?'error':'')} role="status"><span>{error || status}</span><button type="button" aria-label="Dismiss message" onClick={()=>{setStatus('');setError('')}}>×</button></div>}
-
-      <main className="screen">
-        {tab === 'home' && <Home boot={boot} dashboard={dashboard} onReview={()=>setTab('review')} onAdd={()=>setTab('add')} onTransactions={()=>setTab('transactions')} onSaveLimit={saveLimit} savingLimit={savingLimit} />}
-        {tab === 'transactions' && <Transactions items={transactions} />}
-        {tab === 'review' && <Review items={review} categories={boot.categories} pending={dashboard.pending} approving={approving} tagging={tagging} onTag={tagReview} onApprove={approve} />}
-        {tab === 'add' && <AddTransaction boot={boot} onSaved={transactionCreated} />}
-        {tab === 'friends' && <Friends friends={boot.friends} receivable={dashboard.receivable} payable={dashboard.payable} />}
-        {tab === 'categories' && <Categories categories={boot.categories} onCreated={categoryCreated} />}
-      </main>
-
-      <nav className="bottom-nav six-nav" aria-label="Main navigation">
-        <Nav active={tab==='home'} icon="⌂" label="Home" onClick={()=>setTab('home')} />
-        <Nav active={tab==='transactions'} icon="↕" label="Transactions" onClick={()=>setTab('transactions')} />
-        <Nav active={tab==='review'} icon="▤" label="Review" badge={review.length || dashboard.pending} onClick={()=>setTab('review')} />
-        <button className="fab" aria-label="Add transaction" onClick={()=>setTab('add')}>＋</button>
-        <Nav active={tab==='friends'} icon="♟" label="Friends" onClick={()=>setTab('friends')} />
-        <Nav active={tab==='categories'} icon="◫" label="Categories" onClick={()=>setTab('categories')} />
-      </nav>
-    </div>
-  );
-}
-
-function LoadingShell(){
-  return <div className="app-shell"><header className="brandbar"><div className="brand">Expense<span>Pilot</span></div></header><main className="screen"><div className="loading-card"><span className="spinner"/>Loading your money…</div></main></div>;
-}
-
-function Nav({active,icon,label,badge,onClick}:{active:boolean;icon:string;label:string;badge?:number;onClick:()=>void}) {
-  return <button className={'nav-item '+(active?'active':'')} aria-label={label} onClick={onClick}><span className="nav-icon">{icon}{badge ? <b>{badge}</b>:null}</span><small>{label}</small></button>;
-}
-
-function Home({boot,dashboard,onReview,onAdd,onTransactions,onSaveLimit,savingLimit}:{boot:Bootstrap;dashboard:Dashboard;onReview:()=>void;onAdd:()=>void;onTransactions:()=>void;onSaveLimit:(limit:number)=>Promise<void>;savingLimit:boolean}) {
-  const [editingLimit,setEditingLimit] = useState(false);
-  const [limitValue,setLimitValue] = useState(String(dashboard.budget || ''));
-  const [limitError,setLimitError] = useState('');
-  useEffect(()=>{ if(!editingLimit) setLimitValue(String(dashboard.budget || '')); },[dashboard.budget,editingLimit]);
-
-  const submitLimit = async (event:FormEvent) => {
-    event.preventDefault();
-    setLimitError('');
-    try {
-      await onSaveLimit(Number(limitValue));
-      setEditingLimit(false);
-    } catch (cause) {
-      setLimitError(cause instanceof Error ? cause.message : 'Could not save limit.');
-    }
-  };
-
-  return <div className="stack">
-    <section className="hero">
-      <div className="eyebrow">Hello, {boot.user.name} ✨</div>
-      <h1>Make your money<br/><em>feel lighter.</em></h1>
-      <p>One calm place for spending, saving and shared expenses.</p>
-      <div className="hero-art">🌿<span>☕</span>🌼</div>
-    </section>
-
-    <section className="month-card">
-      <div className="section-head"><strong>This month</strong><button className="link-button" onClick={onTransactions}>All transactions →</button></div>
-      <div className="metric-grid">
-        <Metric label="Income" value={money(dashboard.income)} tone="mint"/>
-        <Metric label="Spent" value={money(dashboard.expenses)} tone="pink"/>
-        <Metric label="Saved" value={money(dashboard.saved)} tone="yellow"/>
-      </div>
-      <div className="budget">
-        <div className="budget-title-row"><b>Monthly spending</b><span>{money(dashboard.expenses)} / {money(dashboard.budget)}</span></div>
-        <div className="track"><i style={{width:dashboard.budgetUsedPercent+'%'}} /></div>
-        <div className="budget-note">🎯 <b>{Math.max(0,100-dashboard.budgetUsedPercent)}% left</b> before your limit</div>
-        {!editingLimit ? <div className="budget-limit-row"><div><small>Monthly spending limit</small><b>{money(dashboard.budget)}</b></div><button type="button" className="budget-edit" onClick={()=>setEditingLimit(true)}>Edit limit</button></div>
-        : <form className="budget-limit-form" onSubmit={submitLimit}><label><small>Monthly spending limit</small><div className="limit-input"><span>₹</span><input aria-label="Monthly spending limit" inputMode="decimal" value={limitValue} onChange={e=>setLimitValue(e.target.value)} autoFocus /></div></label><div className="limit-actions"><button type="submit" disabled={savingLimit}>{savingLimit?'Saving…':'Save'}</button><button type="button" onClick={()=>{setEditingLimit(false);setLimitError('');setLimitValue(String(dashboard.budget))}}>Cancel</button></div>{limitError&&<small className="inline-error" role="alert">{limitError}</small>}</form>}
-      </div>
-    </section>
-
-    <div className="section-title"><h2>Your categories</h2></div>
-    <section className="category-row">
-      {boot.categories.filter(c=>c.kind!=='income').slice(0,4).map((c,i)=><div className={'cat-card c'+i} key={c.id}><div className="cat-icon">{c.icon||'✨'}</div><b>{c.name}</b><small>{c.subcategories.length} subcategories</small></div>)}
-      {boot.categories.filter(c=>c.kind!=='income').length===0 && <div className="mini-empty">No expense categories yet.</div>}
-    </section>
-
-    <div className="section-title"><h2>Quick actions</h2></div>
-    <section className="quick-grid">
-      <button className="quick-card" onClick={onReview}><span className="quick-emoji">💌</span><div><b>Review transactions</b><small>{dashboard.pending} waiting for review</small></div><i>→</i></button>
-      <button className="quick-card green" onClick={onAdd}><span className="quick-emoji">＋</span><div><b>Add transaction</b><small>Expense, income or investment</small></div><i>→</i></button>
-    </section>
-
-    <section className="friend-summary">
-      <div><small>You are owed</small><b className="positive">{money(dashboard.receivable)}</b></div><span>↔</span><div><small>You owe</small><b className="negative">{money(dashboard.payable)}</b></div>
-    </section>
+  return <div className="app-shell">
+    <div className="blob blob-a" /><div className="blob blob-b" /><div className="blob blob-c" />
+    <header className="brandbar"><div className="brand-copy"><div className="brand">Expense<span>Pilot</span></div><div className="tagline">Small spends. Brighter tomorrows.</div></div><div className="header-actions"><button className="sync-button" type="button" onClick={()=>void syncEmail(false)} disabled={syncing} aria-label="Sync bank transactions from Gmail">{syncing?'↻ Syncing…':'↻ Sync'}</button><div className="avatar" title={boot.user.name}>{initial}</div></div></header>
+    {(status || error) && <div className={'app-status '+(error?'error':'')} role="status"><span>{error || status}</span><button type="button" aria-label="Dismiss message" onClick={()=>{setStatus('');setError('')}}>×</button></div>}
+    <main className="screen">
+      {tab==='home'&&<Home boot={boot} dashboard={dashboard} onReview={()=>setTab('review')} onAdd={()=>setTab('add')} onTransactions={()=>setTab('transactions')} onSaveLimit={saveLimit} savingLimit={savingLimit}/>} 
+      {tab==='transactions'&&<Transactions items={transactions}/>} 
+      {tab==='review'&&<Review items={review} categories={boot.categories} pending={dashboard.pending} approving={approving} tagging={tagging} onTag={tagReview} onApprove={approve}/>} 
+      {tab==='add'&&<AddTransaction boot={boot} onSaved={transactionCreated}/>} 
+      {tab==='friends'&&<Friends friends={boot.friends} receivable={dashboard.receivable} payable={dashboard.payable} onChanged={()=>void loadAll(false)}/>} 
+      {tab==='categories'&&<Categories categories={boot.categories} onCreated={categoryCreated}/>} 
+    </main>
+    <nav className="bottom-nav six-nav" aria-label="Main navigation">
+      <Nav active={tab==='home'} icon="⌂" label="Home" onClick={()=>setTab('home')}/><Nav active={tab==='transactions'} icon="↕" label="Transactions" onClick={()=>setTab('transactions')}/><Nav active={tab==='review'} icon="▤" label="Review" badge={review.length||dashboard.pending} onClick={()=>setTab('review')}/><button className="fab" aria-label="Add transaction" onClick={()=>setTab('add')}>＋</button><Nav active={tab==='friends'} icon="♟" label="Friends" onClick={()=>setTab('friends')}/><Nav active={tab==='categories'} icon="◫" label="Categories" onClick={()=>setTab('categories')}/>
+    </nav>
   </div>;
 }
 
-function Metric({label,value,tone}:{label:string;value:string;tone:string}) { return <div className={'metric '+tone}><small>{label}</small><b>{value}</b></div>; }
+function LoadingShell(){ return <div className="app-shell"><header className="brandbar"><div className="brand">Expense<span>Pilot</span></div></header><main className="screen"><div className="loading-card"><span className="spinner"/>Loading your money…</div></main></div>; }
+function Nav({active,icon,label,badge,onClick}:{active:boolean;icon:string;label:string;badge?:number;onClick:()=>void}){ return <button className={'nav-item '+(active?'active':'')} aria-label={label} onClick={onClick}><span className="nav-icon">{icon}{badge?<b>{badge}</b>:null}</span><small>{label}</small></button>; }
 
-function Transactions({items}:{items:Transaction[]}) {
-  const [filter,setFilter] = useState<'ALL'|'EXPENSE'|'INCOME'|'INVESTMENT'|'TRANSFER'>('ALL');
-  const [query,setQuery] = useState('');
-  const visible = useMemo(() => items.filter(item => {
-    const matchesType = filter === 'ALL' || item.type === filter || (filter === 'EXPENSE' && item.type === 'FRIEND_EXPENSE');
-    const haystack = [item.description,item.merchant,item.category?.name,item.subcategory?.name,item.account?.name].filter(Boolean).join(' ').toLowerCase();
-    return matchesType && haystack.includes(query.trim().toLowerCase());
-  }),[items,filter,query]);
+function Home({boot,dashboard,onReview,onAdd,onTransactions,onSaveLimit,savingLimit}:{boot:Bootstrap;dashboard:Dashboard;onReview:()=>void;onAdd:()=>void;onTransactions:()=>void;onSaveLimit:(limit:number)=>Promise<void>;savingLimit:boolean}){
+  const [editingLimit,setEditingLimit]=useState(false); const [limitValue,setLimitValue]=useState(String(dashboard.budget||'')); const [limitError,setLimitError]=useState('');
+  useEffect(()=>{if(!editingLimit)setLimitValue(String(dashboard.budget||''));},[dashboard.budget,editingLimit]);
+  const submitLimit=async(event:FormEvent)=>{event.preventDefault();setLimitError('');try{await onSaveLimit(Number(limitValue));setEditingLimit(false);}catch(cause){setLimitError(cause instanceof Error?cause.message:'Could not save limit.');}};
+  return <div className="stack"><section className="hero"><div className="eyebrow">Hello, {boot.user.name} ✨</div><h1>Make your money<br/><em>feel lighter.</em></h1><p>One calm place for spending, saving and shared expenses.</p><div className="hero-art">🌿<span>☕</span>🌼</div></section>
+    <section className="month-card"><div className="section-head"><strong>This month</strong><button className="link-button" onClick={onTransactions}>All transactions →</button></div><div className="metric-grid"><Metric label="Income" value={money(dashboard.income)} tone="mint"/><Metric label="Spent" value={money(dashboard.expenses)} tone="pink"/><Metric label="Saved" value={money(dashboard.saved)} tone="yellow"/></div><div className="budget"><div className="budget-title-row"><b>Monthly spending</b><span>{money(dashboard.expenses)} / {money(dashboard.budget)}</span></div><div className="track"><i style={{width:dashboard.budgetUsedPercent+'%'}}/></div><div className="budget-note">🎯 <b>{Math.max(0,100-dashboard.budgetUsedPercent)}% left</b> before your limit</div>{!editingLimit?<div className="budget-limit-row"><div><small>Monthly spending limit</small><b>{money(dashboard.budget)}</b></div><button type="button" className="budget-edit" onClick={()=>setEditingLimit(true)}>Edit limit</button></div>:<form className="budget-limit-form" onSubmit={submitLimit}><label><small>Monthly spending limit</small><div className="limit-input"><span>₹</span><input aria-label="Monthly spending limit" inputMode="decimal" value={limitValue} onChange={e=>setLimitValue(e.target.value)} autoFocus/></div></label><div className="limit-actions"><button type="submit" disabled={savingLimit}>{savingLimit?'Saving…':'Save'}</button><button type="button" onClick={()=>{setEditingLimit(false);setLimitError('');setLimitValue(String(dashboard.budget));}}>Cancel</button></div>{limitError&&<small className="inline-error" role="alert">{limitError}</small>}</form>}</div></section>
+    <div className="section-title"><h2>Your categories</h2></div><section className="category-row">{boot.categories.filter(c=>c.kind!=='income').slice(0,4).map((c,i)=><div className={'cat-card c'+i} key={c.id}><div className="cat-icon">{c.icon||'✨'}</div><b>{c.name}</b><small>{c.subcategories.length} subcategories</small></div>)}{boot.categories.filter(c=>c.kind!=='income').length===0&&<div className="mini-empty">No expense categories yet.</div>}</section>
+    <div className="section-title"><h2>Quick actions</h2></div><section className="quick-grid"><button className="quick-card" onClick={onReview}><span className="quick-emoji">💌</span><div><b>Review transactions</b><small>{dashboard.pending} waiting for review</small></div><i>→</i></button><button className="quick-card green" onClick={onAdd}><span className="quick-emoji">＋</span><div><b>Add transaction</b><small>Expense, income or investment</small></div><i>→</i></button></section>
+    <section className="friend-summary"><div><small>You are owed</small><b className="positive">{money(dashboard.receivable)}</b></div><span>↔</span><div><small>You owe</small><b className="negative">{money(dashboard.payable)}</b></div></section>
+  </div>;
+}
+function Metric({label,value,tone}:{label:string;value:string;tone:string}){return <div className={'metric '+tone}><small>{label}</small><b>{value}</b></div>;}
 
-  return <div className="stack">
-    <section className="page-intro transactions-intro"><div><div className="eyebrow">Everything in one place</div><h1>Transactions</h1><p>{items.length} total record{items.length===1?'':'s'} across income, expenses, investments and transfers.</p></div><span className="mini-illustration">🧾✨</span></section>
-    <div className="transaction-search"><span>⌕</span><input aria-label="Search transactions" placeholder="Search merchant, category or account" value={query} onChange={e=>setQuery(e.target.value)} /></div>
+function Transactions({items}:{items:Transaction[]}){
+  const [filter,setFilter]=useState<'ALL'|'EXPENSE'|'INCOME'|'INVESTMENT'|'TRANSFER'>('ALL'); const [query,setQuery]=useState(''); const [sort,setSort]=useState('date-desc'); const [page,setPage]=useState(1); const pageSize=10;
+  const filtered=useMemo(()=>items.filter(item=>{const matchesType=filter==='ALL'||item.type===filter||(filter==='EXPENSE'&&item.type==='FRIEND_EXPENSE');const haystack=[item.description,item.merchant,item.category?.name,item.subcategory?.name,item.account?.name,item.transferAccount?.name,item.payer?.name].filter(Boolean).join(' ').toLowerCase();return matchesType&&haystack.includes(query.trim().toLowerCase());}).sort((a,b)=>{if(sort==='date-asc')return +new Date(a.occurredAt)-+new Date(b.occurredAt);if(sort==='amount-desc')return Number(b.amount)-Number(a.amount);if(sort==='amount-asc')return Number(a.amount)-Number(b.amount);if(sort==='name-asc')return (a.merchant||a.description).localeCompare(b.merchant||b.description);return +new Date(b.occurredAt)-+new Date(a.occurredAt);}),[items,filter,query,sort]);
+  useEffect(()=>setPage(1),[filter,query,sort]);
+  const pages=Math.max(1,Math.ceil(filtered.length/pageSize)); const safePage=Math.min(page,pages); const visible=filtered.slice((safePage-1)*pageSize,safePage*pageSize);
+  return <div className="stack"><section className="page-intro transactions-intro"><div><div className="eyebrow">Everything in one place</div><h1>Transactions</h1><p>{items.length} total record{items.length===1?'':'s'} across income, expenses, investments and transfers.</p></div><span className="mini-illustration">🧾✨</span></section>
+    <div className="transaction-toolbar"><div className="transaction-search"><span>⌕</span><input aria-label="Search transactions" placeholder="Search merchant, category or account" value={query} onChange={e=>setQuery(e.target.value)}/></div><select aria-label="Sort transactions" className="transaction-sort" value={sort} onChange={e=>setSort(e.target.value)}><option value="date-desc">Newest first</option><option value="date-asc">Oldest first</option><option value="amount-desc">Amount: high to low</option><option value="amount-asc">Amount: low to high</option><option value="name-asc">Name: A to Z</option></select><a className="export-button" href={apiUrl('/transactions/export.csv')}>⇩ Export CSV</a></div>
     <div className="filter-pills transaction-filters" role="tablist" aria-label="Transaction filters">{(['ALL','EXPENSE','INCOME','INVESTMENT','TRANSFER'] as const).map(value=><button key={value} role="tab" aria-selected={filter===value} className={filter===value?'selected':''} onClick={()=>setFilter(value)}>{value==='ALL'?'All':titleCase(value)}</button>)}</div>
-    <section className="transaction-list">
-      {visible.length===0 && <div className="empty">🪴<h3>No transactions found</h3><p>{items.length ? 'Try another filter or search.' : 'Sync Gmail or add your first transaction.'}</p></div>}
-      {visible.map(item=><article className="transaction-card" key={item.id}><div className={'transaction-icon '+transactionTone(item.type)}>{transactionEmoji(item.type,item.category?.icon)}</div><div className="transaction-main"><div className="row transaction-title-row"><b>{item.merchant || item.description}</b><strong className={item.type==='INCOME'?'amount-in':'amount-out'}>{item.type==='INCOME'?'+':'-'}{money(Number(item.amount))}</strong></div><div className="transaction-meta"><span>{dateLabel(item.occurredAt)}</span><span>•</span><span>{item.category?.name || titleCase(item.type)}</span>{item.subcategory?.name && <><span>•</span><span>{item.subcategory.name}</span></>}</div><div className="transaction-bottom"><small>{item.account?.name || 'No account'}{item.account?.maskedId?' '+item.account.maskedId:''}</small><span className={'status-chip '+item.reviewStatus.toLowerCase()}>{titleCase(item.reviewStatus)}</span></div>{!!item.splits?.length && <div className="split-summary">👯 Split with {item.splits.filter(s=>!s.isUser).length} friend{item.splits.filter(s=>!s.isUser).length===1?'':'s'}</div>}</div></article>)}
-    </section>
+    <section className="transaction-list">{visible.length===0&&<div className="empty">🪴<h3>No transactions found</h3><p>{items.length?'Try another filter or search.':'Sync Gmail or add your first transaction.'}</p></div>}{visible.map(item=><article className="transaction-card" key={item.id}><div className={'transaction-icon '+transactionTone(item.type)}>{transactionEmoji(item.type,item.category?.icon)}</div><div className="transaction-main"><div className="row transaction-title-row"><b>{item.merchant||item.description}</b><strong className={item.type==='INCOME'?'amount-in':item.type==='TRANSFER'?'amount-transfer':'amount-out'}>{item.type==='INCOME'?'+':item.type==='TRANSFER'?'↔ ':'-'}{money(Number(item.amount))}</strong></div><div className="transaction-meta"><span>{dateLabel(item.occurredAt)}</span><span>•</span><span>{item.category?.name||titleCase(item.type)}</span>{item.subcategory?.name&&<><span>•</span><span>{item.subcategory.name}</span></>}</div><div className="transaction-bottom"><small>{item.type==='TRANSFER'?`${item.account?.name||'From account'} → ${item.transferAccount?.name||'To account'}`:(item.payer?`Paid by ${item.payer.name}`:`${item.account?.name||'No account'}${item.account?.maskedId?' '+item.account.maskedId:''}`)}</small><span className={'status-chip '+item.reviewStatus.toLowerCase()}>{titleCase(item.reviewStatus)}</span></div>{!!item.splits?.length&&<div className="split-summary">👯 {item.payer?`${item.payer.name} paid · `:'You paid · '}split with {item.splits.filter(s=>!s.isUser).length} friend{item.splits.filter(s=>!s.isUser).length===1?'':'s'}</div>}</div></article>)}</section>
+    {filtered.length>pageSize&&<div className="pagination" aria-label="Transaction pagination"><button disabled={safePage<=1} onClick={()=>setPage(p=>Math.max(1,p-1))}>← Previous</button><span>Page {safePage} of {pages}</span><button disabled={safePage>=pages} onClick={()=>setPage(p=>Math.min(pages,p+1))}>Next →</button></div>}
   </div>;
 }
 
-function Review({items,categories,pending,onApprove,onTag,approving,tagging}:{items:ReviewItem[];categories:Category[];pending:number;onApprove:(id:string,categoryId?:string,subcategoryId?:string)=>Promise<void>;onTag:(id:string,categoryId:string,subcategoryId?:string)=>void;approving:Set<string>;tagging:Set<string>}) {
-  const [filter,setFilter] = useState<'all'|'attention'|'duplicates'>('all');
-  const needsAttention = items.filter(item => (item.importedMessage?.confidence || 'medium') !== 'high');
-  const visibleItems = filter === 'all' ? items : filter === 'attention' ? needsAttention : [];
-
-  return <div className="stack">
-    <section className="page-intro review-intro"><div className="review-intro-copy"><div className="eyebrow">Review · tag · approve</div><h1>Review Inbox <sup>{pending}</sup></h1><p>Choose the category for each amount, then approve it. Category changes save automatically.</p></div><span className="mini-illustration">💌🏷️</span></section>
-    <div className="filter-pills" role="tablist" aria-label="Review filters"><button role="tab" aria-selected={filter==='all'} className={filter==='all'?'selected':''} onClick={()=>setFilter('all')}>All <b>{items.length}</b></button><button role="tab" aria-selected={filter==='attention'} className={filter==='attention'?'selected':''} onClick={()=>setFilter('attention')}>Needs attention <b>{needsAttention.length}</b></button><button role="tab" aria-selected={filter==='duplicates'} className={filter==='duplicates'?'selected':''} onClick={()=>setFilter('duplicates')}>Duplicates <b>0</b></button></div>
-    <section className="review-list">
-      {visibleItems.length===0 && <div className="empty">🎉<h3>{filter==='duplicates'?'No duplicates found':'You’re all caught up'}</h3><p>{filter==='duplicates'?'Duplicate bank alerts are skipped during sync.':'No transactions waiting in this view.'}</p></div>}
-      {visibleItems.map(item => {
-        const categoryOptions = categories.filter(category => item.type === 'INCOME' ? category.kind === 'income' || category.name === 'Salary' : category.kind !== 'income');
-        const selectedCategory = categoryOptions.find(category => category.id === item.category?.id);
-        const canApprove = categoryOptions.length === 0 || Boolean(selectedCategory);
-        const isSavingTag = tagging.has(item.id);
-        return <article className="review-card review-card-v2" key={item.id}>
-          <div className="review-card-head">
-            <div className="review-merchant-block"><div className="merchant-logo">{merchantEmoji(item.merchant)}</div><div className="review-merchant-copy"><b>{item.merchant||item.description}</b><small>{dateLabel(item.occurredAt)} · {item.account?.name || 'Bank email'}</small></div></div>
-            <strong className="review-amount">{money(Number(item.amount))}</strong>
-          </div>
-          <div className="review-context-row"><span className="confidence">✦ {item.importedMessage?.confidence || 'medium'} confidence</span><span className="review-source">Imported from Gmail</span></div>
-          <div className="review-tag-panel">
-            <div className="review-tag-heading"><div><b>Tag this amount</b><small>Pick the category this transaction belongs to</small></div><span className={'review-tag-state '+(isSavingTag?'saving':'')}>{isSavingTag?'Saving…':'Auto-save'}</span></div>
-            <div className="review-category-chips" aria-label={`Categories for ${item.merchant||item.description}`}>
-              {categoryOptions.map(category => <button type="button" key={category.id} className={'review-category-chip '+(selectedCategory?.id===category.id?'selected':'')} aria-pressed={selectedCategory?.id===category.id} onClick={()=>onTag(item.id,category.id,'')}><span>{category.icon||'✨'}</span>{category.name}</button>)}
-            </div>
-            {selectedCategory?.subcategories.length ? <label className="review-subcategory">Subcategory<select aria-label={`Subcategory for ${item.merchant||item.description}`} value={item.subcategory?.id || ''} onChange={event=>onTag(item.id,selectedCategory.id,event.target.value)}><option value="">No subcategory</option>{selectedCategory.subcategories.map(subcategory=><option key={subcategory.id} value={subcategory.id}>{subcategory.name}</option>)}</select></label> : null}
-            {!canApprove && <div className="review-uncategorized-note">Choose a category before approving this amount.</div>}
-          </div>
-          <button className="approve approve-wide" aria-label="Approve" disabled={approving.has(item.id) || !canApprove} onClick={()=>void onApprove(item.id,item.category?.id,item.subcategory?.id)}>{approving.has(item.id)?'Approving…':'Approve & save category →'}</button>
-        </article>;
-      })}
-    </section>
-  </div>;
+function Review({items,categories,pending,onApprove,onTag,approving,tagging}:{items:ReviewItem[];categories:Category[];pending:number;onApprove:(id:string,categoryId?:string,subcategoryId?:string)=>Promise<void>;onTag:(id:string,categoryId:string,subcategoryId?:string)=>void;approving:Set<string>;tagging:Set<string>}){
+  const [filter,setFilter]=useState<'all'|'attention'>('all'); const needsAttention=items.filter(item=>(item.importedMessage?.confidence||'medium')!=='high'); const visibleItems=filter==='all'?items:needsAttention;
+  return <div className="stack"><section className="page-intro review-intro"><div className="review-intro-copy"><div className="eyebrow">Review · tag · approve</div><h1>Review Inbox <sup>{pending}</sup></h1><p>Choose the category for each amount, then approve it. Category changes save automatically.</p></div><span className="mini-illustration">💌🏷️</span></section><div className="filter-pills" role="tablist" aria-label="Review filters"><button role="tab" aria-selected={filter==='all'} className={filter==='all'?'selected':''} onClick={()=>setFilter('all')}>All <b>{items.length}</b></button><button role="tab" aria-selected={filter==='attention'} className={filter==='attention'?'selected':''} onClick={()=>setFilter('attention')}>Needs attention <b>{needsAttention.length}</b></button></div><section className="review-list">{visibleItems.length===0&&<div className="empty">🎉<h3>You're all caught up</h3><p>No transactions need review in this view.</p></div>}{visibleItems.map(item=>{const categoryOptions=categories.filter(category=>item.type==='INCOME'?category.kind==='income'||category.name==='Salary':category.kind!=='income');const selectedCategory=categoryOptions.find(category=>category.id===item.category?.id);const canApprove=categoryOptions.length===0||Boolean(selectedCategory);const isSavingTag=tagging.has(item.id);return <article className="review-card review-card-v2" key={item.id}><div className="review-card-head"><div className="review-merchant-block"><div className="merchant-logo">{merchantEmoji(item.merchant)}</div><div className="review-merchant-copy"><b>{item.merchant||item.description}</b><small>{dateLabel(item.occurredAt)} · {item.account?.name||'Bank email'}</small></div></div><strong className="review-amount">{money(Number(item.amount))}</strong></div><div className="review-context-row"><span className="confidence">✦ {item.importedMessage?.confidence||'medium'} confidence</span><span className="review-source">Imported from Gmail</span></div><div className="review-tag-panel"><div className="review-tag-heading"><div><b>Tag this amount</b><small>Pick the category this transaction belongs to</small></div><span className={'review-tag-state '+(isSavingTag?'saving':'')}>{isSavingTag?'Saving…':'Auto-save'}</span></div><div className="review-category-chips" aria-label={`Categories for ${item.merchant||item.description}`}>{categoryOptions.map(category=><button type="button" key={category.id} className={'review-category-chip '+(selectedCategory?.id===category.id?'selected':'')} aria-pressed={selectedCategory?.id===category.id} onClick={()=>onTag(item.id,category.id,'')}><span>{category.icon||'✨'}</span>{category.name}</button>)}</div>{selectedCategory?.subcategories.length?<label className="review-subcategory">Subcategory<select aria-label={`Subcategory for ${item.merchant||item.description}`} value={item.subcategory?.id||''} onChange={event=>onTag(item.id,selectedCategory.id,event.target.value)}><option value="">No subcategory</option>{selectedCategory.subcategories.map(subcategory=><option key={subcategory.id} value={subcategory.id}>{subcategory.name}</option>)}</select></label>:null}{!canApprove&&<div className="review-uncategorized-note">Choose a category before approving this amount.</div>}</div><button className="approve approve-wide" aria-label="Approve" disabled={approving.has(item.id)||!canApprove} onClick={()=>void onApprove(item.id,item.category?.id,item.subcategory?.id)}>{approving.has(item.id)?'Approving…':'Approve & save category →'}</button></article>;})}</section></div>;
 }
 
-function AddTransaction({boot,onSaved}:{boot:Bootstrap;onSaved:(transaction:Transaction)=>void}) {
-  type TxType = 'EXPENSE'|'INCOME'|'TRANSFER'|'INVESTMENT';
-  const [type,setType]=useState<TxType>('EXPENSE');
-  const [amount,setAmount]=useState('');
-  const [description,setDescription]=useState('');
-  const relevantCategories = boot.categories.filter(c => type === 'INCOME' ? c.kind === 'income' || c.name === 'Salary' : c.kind !== 'income');
-  const [categoryId,setCategoryId]=useState(relevantCategories[0]?.id || boot.categories[0]?.id || '');
-  const category=boot.categories.find(c=>c.id===categoryId);
-  const [subcategoryId,setSubcategoryId]=useState('');
-  const [accountId,setAccountId]=useState(boot.accounts[0]?.id || '');
-  const [split,setSplit]=useState(false);
-  const [saving,setSaving]=useState(false);
-  const [error,setError]=useState('');
-  const splitFriends = boot.friends.slice(0,2);
-  const participantCount = 1 + splitFriends.length;
-  const total = Number(amount) || 0;
-  const baseShare = participantCount > 0 ? Math.floor((total / participantCount) * 100) / 100 : total;
-  const myShare = Math.round((total - baseShare * splitFriends.length) * 100) / 100;
+function equalSplit(total:number, friendIds:string[]){const count=friendIds.length+1;if(count<=1)return {me:total,friends:{}};const base=Math.floor((total/count)*100)/100;const friends:Record<string,number>={};for(const id of friendIds)friends[id]=base;const me=Math.round((total-base*friendIds.length)*100)/100;return {me,friends};}
 
-  useEffect(()=>{
-    const available = boot.categories.filter(c => type === 'INCOME' ? c.kind === 'income' || c.name === 'Salary' : c.kind !== 'income');
-    if (!available.some(c => c.id === categoryId)) setCategoryId(available[0]?.id || boot.categories[0]?.id || '');
-    if (type !== 'EXPENSE') setSplit(false);
-  },[type,boot.categories,categoryId]);
-  useEffect(()=>{ setSubcategoryId(category?.subcategories[0]?.id||''); },[categoryId,category]);
-  useEffect(()=>{ if(accountId && !boot.accounts.some(a=>a.id===accountId)) setAccountId(boot.accounts[0]?.id||''); },[boot.accounts,accountId]);
-
-  const submit=async(e:FormEvent)=>{
-    e.preventDefault(); setError('');
-    if(!Number(amount) || Number(amount)<=0){setError('Enter a valid amount.');return;}
-    if(!description.trim()){setError('Add a description.');return;}
-    const payload:any={amount:Number(amount),description:description.trim(),categoryId:categoryId||null,subcategoryId:subcategoryId||null,accountId:accountId||null,type};
-    if(type==='EXPENSE' && split && splitFriends.length) payload.split=[{label:'Me',amount:myShare,isUser:true},...splitFriends.map(f=>({label:f.name,amount:baseShare,friendId:f.id,isUser:false}))];
-    setSaving(true);
-    try {
-      const transaction = await requestJson<Transaction>('/transactions',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)});
-      onSaved(transaction);
-      setAmount(''); setDescription('');
-    } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not save this transaction.'); }
-    finally { setSaving(false); }
-  };
-
-  const title = type === 'EXPENSE' ? 'Add expense' : type === 'INCOME' ? 'Add income' : type === 'TRANSFER' ? 'Add transfer' : 'Add investment';
-  return <form className="stack" onSubmit={submit}>
-    <section className="page-intro compact"><div><div className="eyebrow">New transaction</div><h1>{title}</h1></div><span className="mini-illustration">🧾🌸</span></section>
-    <div className="type-tabs" role="tablist" aria-label="Transaction type">{([['EXPENSE','Expense'],['INCOME','Income'],['TRANSFER','Transfer'],['INVESTMENT','Investment']] as [TxType,string][]).map(([value,label])=><button key={value} role="tab" aria-selected={type===value} type="button" className={type===value?'active':''} onClick={()=>setType(value)}>{label}</button>)}</div>
-    <section className="form-card"><label>Amount<div className="money-input"><span>₹</span><input aria-label="Amount" value={amount} onChange={e=>setAmount(e.target.value)} inputMode="decimal" placeholder="0"/></div></label><label>Description<input aria-label="Description" value={description} onChange={e=>setDescription(e.target.value)} placeholder="e.g. Dinner at Toit" /></label><div className="two-col"><label>Category<select aria-label="Category" value={categoryId} onChange={e=>setCategoryId(e.target.value)}>{relevantCategories.map(c=><option value={c.id} key={c.id}>{c.icon} {c.name}</option>)}</select></label><label>Subcategory<select aria-label="Subcategory" value={subcategoryId} onChange={e=>setSubcategoryId(e.target.value)}><option value="">None</option>{category?.subcategories.map(s=><option value={s.id} key={s.id}>{s.name}</option>)}</select></label></div><label>Payment account<select aria-label="Payment account" value={accountId} onChange={e=>setAccountId(e.target.value)}><option value="">No account</option>{boot.accounts.map(a=><option value={a.id} key={a.id}>{a.name}{a.maskedId?' '+a.maskedId:''}</option>)}</select></label>{error && <div className="form-error" role="alert">{error}</div>}</section>
-    {type==='EXPENSE' && splitFriends.length>0 && <section className="split-card"><div className="section-head"><div><small>Shared expense</small><h2>Split with friends</h2></div><label className="switch"><input aria-label="Split with friends" type="checkbox" checked={split} onChange={e=>setSplit(e.target.checked)}/><i/></label></div>{split && <><div className="split-methods"><button type="button" className="active">Split equally</button></div><SplitPerson name="Me (You)" amount={myShare} note="Your share"/>{splitFriends.map(f=><SplitPerson key={f.id} name={f.name} amount={baseShare} note="They owe you"/>)}</>}</section>}
+function AddTransaction({boot,onSaved}:{boot:Bootstrap;onSaved:(transaction:Transaction)=>void}){
+  type TxType='EXPENSE'|'INCOME'|'TRANSFER'|'INVESTMENT';
+  const [type,setType]=useState<TxType>('EXPENSE'); const [amount,setAmount]=useState(''); const [description,setDescription]=useState(''); const [categoryId,setCategoryId]=useState(''); const [subcategoryId,setSubcategoryId]=useState(''); const [accountId,setAccountId]=useState(boot.accounts[0]?.id||''); const [transferAccountId,setTransferAccountId]=useState(boot.accounts[1]?.id||''); const [split,setSplit]=useState(false); const [selectedFriends,setSelectedFriends]=useState<string[]>([]); const [splitMode,setSplitMode]=useState<'equal'|'unequal'>('equal'); const [customAmounts,setCustomAmounts]=useState<Record<string,string>>({me:''}); const [paidBy,setPaidBy]=useState<'me'|string>('me'); const [saving,setSaving]=useState(false); const [error,setError]=useState('');
+  const relevantCategories=boot.categories.filter(c=>type==='INCOME'?c.kind==='income'||c.name==='Salary':c.kind!=='income'); const category=boot.categories.find(c=>c.id===categoryId);
+  useEffect(()=>{if(type==='TRANSFER'){setCategoryId('');setSubcategoryId('');setSplit(false);return;}if(!relevantCategories.some(c=>c.id===categoryId))setCategoryId(relevantCategories[0]?.id||'');},[type,boot.categories,categoryId,relevantCategories]);
+  useEffect(()=>{setSubcategoryId(category?.subcategories[0]?.id||'');},[categoryId,category]);
+  useEffect(()=>{if(type!=='EXPENSE'){setSplit(false);setSelectedFriends([]);setPaidBy('me');}},[type]);
+  useEffect(()=>{if(paidBy!=='me'&&!selectedFriends.includes(paidBy))setPaidBy('me');},[selectedFriends,paidBy]);
+  const total=Number(amount)||0; const equal=equalSplit(total,selectedFriends); const customTotal=(Number(customAmounts.me)||0)+selectedFriends.reduce((sum,id)=>sum+(Number(customAmounts[id])||0),0);
+  const toggleFriend=(id:string)=>setSelectedFriends(current=>current.includes(id)?current.filter(item=>item!==id):[...current,id]);
+  const submit=async(e:FormEvent)=>{e.preventDefault();setError('');if(!Number(amount)||Number(amount)<=0){setError('Enter a valid amount.');return;}if(!description.trim()){setError('Add a description.');return;}if(type==='TRANSFER'&&(!accountId||!transferAccountId||accountId===transferAccountId)){setError('Choose two different accounts for the transfer.');return;}const payload:any={amount:Number(amount),description:description.trim(),categoryId:categoryId||null,subcategoryId:subcategoryId||null,accountId:accountId||null,transferAccountId:type==='TRANSFER'?transferAccountId:null,type};if(type==='EXPENSE'&&split){if(!selectedFriends.length){setError('Choose at least one friend to split with.');return;}if(splitMode==='unequal'&&Math.abs(customTotal-total)>0.01){setError(`Split amounts must add up to ${money(total)}.`);return;}payload.paidByFriendId=paidBy==='me'?null:paidBy;payload.split=[{label:'Me',amount:splitMode==='equal'?equal.me:Number(customAmounts.me)||0,isUser:true},...selectedFriends.map(id=>{const friend=boot.friends.find(f=>f.id===id)!;return {label:friend.name,amount:splitMode==='equal'?equal.friends[id]:Number(customAmounts[id])||0,friendId:id,isUser:false};})];if(paidBy!=='me')payload.accountId=null;}setSaving(true);try{const transaction=await requestJson<Transaction>('/transactions',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)});onSaved(transaction);setAmount('');setDescription('');setSelectedFriends([]);setSplit(false);setPaidBy('me');}catch(cause){setError(cause instanceof Error?cause.message:'Could not save this transaction.');}finally{setSaving(false);}};
+  const title=type==='EXPENSE'?'Add expense':type==='INCOME'?'Add income':type==='TRANSFER'?'Add transfer':'Add investment';
+  return <form className="stack" onSubmit={submit}><section className="page-intro compact"><div><div className="eyebrow">New transaction</div><h1>{title}</h1></div><span className="mini-illustration">🧾🌸</span></section><div className="type-tabs" role="tablist" aria-label="Transaction type">{([['EXPENSE','Expense'],['INCOME','Income'],['TRANSFER','Transfer'],['INVESTMENT','Investment']] as [TxType,string][]).map(([value,label])=><button key={value} role="tab" aria-selected={type===value} type="button" className={type===value?'active':''} onClick={()=>setType(value)}>{label}</button>)}</div>
+    <section className="form-card"><label>Amount<div className="money-input"><span>₹</span><input aria-label="Amount" value={amount} onChange={e=>setAmount(e.target.value)} inputMode="decimal" placeholder="0"/></div></label><label>Description<input aria-label="Description" value={description} onChange={e=>setDescription(e.target.value)} placeholder="e.g. Dinner at Toit"/></label>{type!=='TRANSFER'&&<div className="two-col"><label>Category<select aria-label="Category" value={categoryId} onChange={e=>setCategoryId(e.target.value)}>{relevantCategories.map(c=><option value={c.id} key={c.id}>{c.icon} {c.name}</option>)}</select></label><label>Subcategory<select aria-label="Subcategory" value={subcategoryId} onChange={e=>setSubcategoryId(e.target.value)}><option value="">None</option>{category?.subcategories.map(s=><option value={s.id} key={s.id}>{s.name}</option>)}</select></label></div>}{type==='TRANSFER'?<div className="two-col"><label>From account<select aria-label="From account" value={accountId} onChange={e=>setAccountId(e.target.value)}><option value="">Select account</option>{boot.accounts.map(a=><option value={a.id} key={a.id}>{a.name}{a.maskedId?' '+a.maskedId:''}</option>)}</select></label><label>To account<select aria-label="To account" value={transferAccountId} onChange={e=>setTransferAccountId(e.target.value)}><option value="">Select account</option>{boot.accounts.map(a=><option value={a.id} key={a.id}>{a.name}{a.maskedId?' '+a.maskedId:''}</option>)}</select></label></div>:<label>Payment account<select aria-label="Payment account" value={accountId} onChange={e=>setAccountId(e.target.value)} disabled={split&&paidBy!=='me'}><option value="">No account</option>{boot.accounts.map(a=><option value={a.id} key={a.id}>{a.name}{a.maskedId?' '+a.maskedId:''}</option>)}</select></label>}{error&&<div className="form-error" role="alert">{error}</div>}</section>
+    {type==='EXPENSE'&&boot.friends.length>0&&<section className="split-card"><div className="section-head"><div><small>Shared expense</small><h2>Split with friends</h2></div><label className="switch"><input aria-label="Split with friends" type="checkbox" checked={split} onChange={e=>setSplit(e.target.checked)}/><i/></label></div>{split&&<><div className="friend-picker"><b>Who is included?</b>{boot.friends.map(friend=><label key={friend.id} className={selectedFriends.includes(friend.id)?'selected':''}><input type="checkbox" aria-label={`Include ${friend.name}`} checked={selectedFriends.includes(friend.id)} onChange={()=>toggleFriend(friend.id)}/><span className="person-avatar">{friend.name[0]}</span><span>{friend.name}</span></label>)}</div>{selectedFriends.length>0&&<><div className="split-methods"><button type="button" className={splitMode==='equal'?'active':''} onClick={()=>setSplitMode('equal')}>Split equally</button><button type="button" className={splitMode==='unequal'?'active':''} onClick={()=>setSplitMode('unequal')}>Split unequally</button></div><label className="payer-select">Who paid?<select aria-label="Who paid" value={paidBy} onChange={e=>setPaidBy(e.target.value)}><option value="me">Me</option>{selectedFriends.map(id=>{const friend=boot.friends.find(f=>f.id===id)!;return <option key={id} value={id}>{friend.name}</option>;})}</select></label>{splitMode==='equal'?<div className="split-breakdown"><SplitPerson name="Me (You)" amount={equal.me} note={paidBy==='me'?'Your share · you paid':'Your share'}/>{selectedFriends.map(id=>{const friend=boot.friends.find(f=>f.id===id)!;return <SplitPerson key={id} name={friend.name} amount={equal.friends[id]} note={paidBy===id?'They paid':'Their share'}/>;})}</div>:<div className="unequal-grid"><label>Me<input aria-label="My split amount" inputMode="decimal" value={customAmounts.me||''} onChange={e=>setCustomAmounts(current=>({...current,me:e.target.value}))}/></label>{selectedFriends.map(id=>{const friend=boot.friends.find(f=>f.id===id)!;return <label key={id}>{friend.name}<input aria-label={`Split amount for ${friend.name}`} inputMode="decimal" value={customAmounts[id]||''} onChange={e=>setCustomAmounts(current=>({...current,[id]:e.target.value}))}/></label>;})}<div className={'split-total '+(Math.abs(customTotal-total)<=0.01?'ok':'bad')}><span>Split total</span><b>{money(customTotal)} / {money(total)}</b></div></div>}</>}</>}</section>}
     <div className="save-bar"><div><small>Total</small><b>{money(Number(amount)||0)}</b></div><button className="save-button" disabled={saving} type="submit">{saving?'Saving…':'Save transaction'}</button></div>
   </form>;
 }
+function SplitPerson({name,amount,note}:{name:string;amount:number;note:string}){return <div className="split-person"><div className="person-avatar">{name[0]}</div><div><b>{name}</b><small>{note}</small></div><strong>{money(amount)}</strong></div>;}
 
-function SplitPerson({name,amount,note}:{name:string;amount:number;note:string}) { return <div className="split-person"><div className="person-avatar">{name[0]}</div><div><b>{name}</b><small>{note}</small></div><strong>{money(amount)}</strong></div>; }
+function normalizedPhone(phone:string){const digits=phone.replace(/\D/g,'');return digits.length===10?`91${digits}`:digits;}
+function reminderText(friend:Friend){return `Hi ${friend.name}, just a reminder that ${money(Number(friend.owed||0))} is pending from our shared expenses. Please send it when convenient. — ExpensePilot`;}
 
-function Friends({friends,receivable,payable}:{friends:Friend[];receivable:number;payable:number}) {
-  return <div className="stack"><section className="friends-hero"><div><div className="eyebrow">Good friends share expenses</div><h1>Friends</h1><p>Keep the fun. Lose the awkward math.</p></div><div className="friends-art">👯‍♀️🥂</div></section><div className="balance-grid"><Metric label="You are owed" value={money(receivable)} tone="mint"/><Metric label="You owe" value={money(payable)} tone="pink"/></div><section className="friend-list">{friends.length===0?<div className="mini-empty">No shared expenses yet.</div>:friends.map((f,i)=><article key={f.id}><div className={'person-avatar shade'+i}>{f.name[0]}</div><div><b>{f.name}</b><small>{Number(f.owed||0)>0?<>You are owed <span>{money(Number(f.owed))}</span></>:'No outstanding balance'}</small></div></article>)}</section><section className="quote-card">“Money conversations should feel simple, not stressful.” <span>🌷</span></section></div>;
+function Friends({friends,receivable,payable,onChanged}:{friends:Friend[];receivable:number;payable:number;onChanged:()=>void}){
+  const [open,setOpen]=useState(false); const [name,setName]=useState(''); const [phone,setPhone]=useState(''); const [email,setEmail]=useState(''); const [saving,setSaving]=useState(false); const [error,setError]=useState(''); const [editing,setEditing]=useState<string|null>(null); const [editPhone,setEditPhone]=useState('');
+  const pickContact=async()=>{setError('');const contacts=(navigator as any).contacts;if(!contacts?.select){setError('Contact picker is not supported in this browser. Enter the phone number manually.');return;}try{const picked=await contacts.select(['name','tel','email'],{multiple:false});const contact=picked?.[0];if(contact){setName(contact.name?.[0]||'');setPhone(contact.tel?.[0]||'');setEmail(contact.email?.[0]||'');setOpen(true);}}catch{/* user cancelled */}};
+  const add=async(e:FormEvent)=>{e.preventDefault();setError('');if(!name.trim()){setError('Friend name is required.');return;}setSaving(true);try{await requestJson<Friend>('/friends',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({name:name.trim(),phone:phone.trim()||null,email:email.trim()||null})});setName('');setPhone('');setEmail('');setOpen(false);onChanged();}catch(cause){setError(cause instanceof Error?cause.message:'Could not add friend.');}finally{setSaving(false);}};
+  const savePhone=async(friend:Friend)=>{if(!editPhone.trim())return;setSaving(true);try{await requestJson<Friend>('/friends/'+encodeURIComponent(friend.id),{method:'PATCH',headers:{'content-type':'application/json'},body:JSON.stringify({phone:editPhone.trim()})});setEditing(null);setEditPhone('');onChanged();}catch(cause){setError(cause instanceof Error?cause.message:'Could not save contact.');}finally{setSaving(false);}};
+  return <div className="stack"><section className="friends-hero"><div><div className="eyebrow">Good friends share expenses</div><h1>Friends</h1><p>Split fairly and send a payment reminder when needed.</p></div><div className="friends-art">👯‍♀️🥂</div></section><div className="balance-grid"><Metric label="You are owed" value={money(receivable)} tone="mint"/><Metric label="You owe" value={money(payable)} tone="pink"/></div><div className="friend-actions"><button className="primary-wide" onClick={()=>setOpen(value=>!value)}>＋ Add friend</button><button className="contact-button" type="button" onClick={()=>void pickContact()}>☏ Pick from contacts</button></div>{error&&<div className="form-error" role="alert">{error}</div>}{open&&<form className="form-card friend-form" onSubmit={add}><label>Name<input aria-label="Friend name" value={name} onChange={e=>setName(e.target.value)} placeholder="Friend name"/></label><div className="two-col"><label>Phone<input aria-label="Friend phone" value={phone} onChange={e=>setPhone(e.target.value)} placeholder="+91…"/></label><label>Email<input aria-label="Friend email" value={email} onChange={e=>setEmail(e.target.value)} placeholder="Optional"/></label></div><button className="save-button" disabled={saving}>{saving?'Saving…':'Save friend'}</button></form>}<section className="friend-list">{friends.length===0?<div className="mini-empty">No friends added yet.</div>:friends.map((friend,i)=>{const owed=Number(friend.owed||0);const owes=Number(friend.owes||0);const text=encodeURIComponent(reminderText(friend));const phoneDigits=friend.phone?normalizedPhone(friend.phone):'';return <article key={friend.id}><div className={'person-avatar shade'+i}>{friend.name[0]}</div><div className="friend-copy"><b>{friend.name}</b>{owed>0?<small>You are owed <span>{money(owed)}</span></small>:owes>0?<small>You owe <em>{money(owes)}</em></small>:<small>No outstanding balance</small>}{friend.phone&&<small>{friend.phone}</small>}{editing===friend.id&&<div className="inline-contact"><input aria-label={`Phone for ${friend.name}`} value={editPhone} onChange={e=>setEditPhone(e.target.value)} placeholder="+91…"/><button type="button" onClick={()=>void savePhone(friend)} disabled={saving}>Save</button></div>}</div><div className="friend-reminders">{owed>0&&phoneDigits&&<><a aria-label={`Remind ${friend.name} on WhatsApp`} href={`https://wa.me/${phoneDigits}?text=${text}`} target="_blank" rel="noreferrer">WhatsApp</a><a aria-label={`Remind ${friend.name} by SMS`} href={`sms:${friend.phone}?body=${text}`}>SMS</a></>}{owed>0&&!phoneDigits&&<button type="button" onClick={()=>{setEditing(friend.id);setEditPhone(friend.phone||'');}}>Add contact</button>}</div></article>;})}</section><section className="quote-card">“Money conversations should feel simple, not stressful.” <span>🌷</span></section></div>;
 }
 
-function Categories({categories,onCreated}:{categories:Category[];onCreated:(category:Category)=>void}) {
-  const [name,setName]=useState('');
-  const [limit,setLimit]=useState('');
-  const [open,setOpen]=useState(false);
-  const [error,setError]=useState('');
-  const [saving,setSaving]=useState(false);
-  const create=async(e:FormEvent)=>{
-    e.preventDefault(); setError('');
-    if(!name.trim()){setError('Enter a category name.');return;}
-    if(limit && (!Number.isFinite(Number(limit)) || Number(limit)<=0)){setError('Monthly limit must be a positive amount.');return;}
-    setSaving(true);
-    try{
-      const created=await requestJson<Category>('/categories',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({name:name.trim(),monthlyLimit:limit?Number(limit):null,icon:'✨',kind:'expense'})});
-      onCreated(created); setName(''); setLimit(''); setOpen(false);
-    }catch(cause){ setError(cause instanceof Error ? cause.message : 'Could not create category.'); }
-    finally{ setSaving(false); }
-  };
-  return <div className="stack"><section className="page-intro compact"><div><div className="eyebrow">Make it yours</div><h1>Categories</h1><p>Create the structure that matches your life.</p></div><span className="mini-illustration">🌈</span></section><button className="primary-wide" onClick={()=>setOpen(!open)}>＋ Add category</button>{open && <form className="form-card category-form" onSubmit={create}><label>Name<input value={name} onChange={e=>setName(e.target.value)} placeholder="e.g. Family"/></label><label>Monthly limit<input value={limit} inputMode="decimal" onChange={e=>setLimit(e.target.value)} placeholder="Optional"/></label>{error&&<div className="form-error" role="alert">{error}</div>}<button className="save-button" disabled={saving}>{saving?'Creating…':'Create category'}</button></form>}<section className="category-list">{categories.length===0?<div className="mini-empty">No categories yet.</div>:categories.map(c=><article key={c.id}><div className="cat-icon">{c.icon||'✨'}</div><div><b>{c.name}</b><small>{c.subcategories.length} subcategories {c.monthlyLimit ? '· '+money(Number(c.monthlyLimit))+' limit':''}</small></div></article>)}</section></div>;
+function Categories({categories,onCreated}:{categories:Category[];onCreated:(category:Category)=>void}){
+  const [name,setName]=useState('');const [limit,setLimit]=useState('');const [open,setOpen]=useState(false);const [error,setError]=useState('');const [saving,setSaving]=useState(false);
+  const create=async(e:FormEvent)=>{e.preventDefault();setError('');if(!name.trim()){setError('Enter a category name.');return;}if(limit&&(!Number.isFinite(Number(limit))||Number(limit)<=0)){setError('Monthly limit must be a positive amount.');return;}setSaving(true);try{const created=await requestJson<Category>('/categories',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({name:name.trim(),monthlyLimit:limit?Number(limit):null,icon:'✨',kind:'expense'})});onCreated(created);setName('');setLimit('');setOpen(false);}catch(cause){setError(cause instanceof Error?cause.message:'Could not create category.');}finally{setSaving(false);}};
+  return <div className="stack"><section className="page-intro compact"><div><div className="eyebrow">Make it yours</div><h1>Categories</h1><p>Create the structure that matches your life.</p></div><span className="mini-illustration">🌈</span></section><button className="primary-wide" onClick={()=>setOpen(!open)}>＋ Add category</button>{open&&<form className="form-card category-form" onSubmit={create}><label>Name<input value={name} onChange={e=>setName(e.target.value)} placeholder="e.g. Family"/></label><label>Monthly limit<input value={limit} inputMode="decimal" onChange={e=>setLimit(e.target.value)} placeholder="Optional"/></label>{error&&<div className="form-error" role="alert">{error}</div>}<button className="save-button" disabled={saving}>{saving?'Creating…':'Create category'}</button></form>}<section className="category-list">{categories.length===0?<div className="mini-empty">No categories yet.</div>:categories.map(c=><article key={c.id}><div className="cat-icon">{c.icon||'✨'}</div><div><b>{c.name}</b><small>{c.subcategories.length} subcategories {c.monthlyLimit?'· '+money(Number(c.monthlyLimit))+' limit':''}</small></div></article>)}</section></div>;
 }
 
-function titleCase(value:string){ return value.toLowerCase().replaceAll('_',' ').replace(/\b\w/g,c=>c.toUpperCase()); }
-function transactionTone(type:string){ if(type==='INCOME'||type==='REFUND')return 'tx-green'; if(type==='INVESTMENT')return 'tx-purple'; if(type==='TRANSFER')return 'tx-blue'; return 'tx-pink'; }
-function transactionEmoji(type:string,icon?:string){ if(icon)return icon; if(type==='INCOME')return '💰'; if(type==='INVESTMENT')return '📈'; if(type==='TRANSFER')return '↔️'; if(type==='REFUND')return '↩️'; return '💳'; }
-function merchantEmoji(name?:string){ const n=(name||'').toLowerCase(); if(n.includes('swiggy')||n.includes('zomato'))return '🍜'; if(n.includes('amazon'))return '📦'; if(n.includes('uber'))return '🚕'; return '💳'; }
+function titleCase(value:string){return value.toLowerCase().replaceAll('_',' ').replace(/\b\w/g,c=>c.toUpperCase());}
+function transactionTone(type:string){if(type==='INCOME'||type==='REFUND')return 'tx-green';if(type==='INVESTMENT')return 'tx-purple';if(type==='TRANSFER')return 'tx-blue';return 'tx-pink';}
+function transactionEmoji(type:string,icon?:string){if(type==='TRANSFER')return '↔️';if(icon)return icon;if(type==='INCOME')return '💰';if(type==='INVESTMENT')return '📈';if(type==='REFUND')return '↩️';return '💳';}
+function merchantEmoji(name?:string){const n=(name||'').toLowerCase();if(n.includes('swiggy')||n.includes('zomato'))return '🍜';if(n.includes('amazon'))return '📦';if(n.includes('uber'))return '🚕';return '💳';}
 
 export default App;
