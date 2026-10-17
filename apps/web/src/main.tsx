@@ -5,6 +5,7 @@ import './styles.css';
 import './transactions.css';
 import './app-fixes.css';
 import './review.css';
+import './features.css';
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
