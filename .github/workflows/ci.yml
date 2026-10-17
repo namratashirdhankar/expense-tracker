@@ -24,6 +24,9 @@ jobs:
       - name: Install dependencies
         run: npm install
 
+      - name: Audit production dependencies
+        run: npm audit --omit=dev --audit-level=high
+
       - name: Run frontend interaction tests
         run: npm --workspace apps/web run test
 
@@ -54,11 +57,14 @@ jobs:
               ('ci-cab','ci-travel','Cab'),
               ('ci-salary-sub','ci-salary','Salary');
 
-            INSERT INTO accounts (id,user_id,name,type,provider,masked_id,active)
-              VALUES ('ci-hdfc','ci-user','HDFC Test','credit_card','HDFC','•••• 4242',1);
+            INSERT INTO accounts (id,user_id,name,type,provider,masked_id,active) VALUES
+              ('ci-hdfc','ci-user','HDFC Test','credit_card','HDFC','•••• 4242',1),
+              ('ci-axis','ci-user','Axis Test','bank','Axis','•••• 9876',1);
 
-            INSERT INTO friends (id,user_id,name,avatar_seed)
-              VALUES ('ci-friend','ci-user','Shashank','Shashank');
+            INSERT INTO friends (id,user_id,name,phone,avatar_seed) VALUES
+              ('ci-friend','ci-user','Shashank','+919900000001','Shashank'),
+              ('ci-friend-2','ci-user','Om','+919900000002','Om'),
+              ('ci-friend-3','ci-user','Priya',NULL,'Priya');
 
             INSERT INTO transactions (id,user_id,amount,currency,type,review_status,description,merchant,occurred_at,category_id,subcategory_id,account_id,created_at,updated_at)
             VALUES
@@ -72,8 +78,8 @@ jobs:
               ('ci-e2e-msg','ci-user','gmail','ci-e2e-message','alerts@hdfcbank.net','CI browser transaction','high','ci-e2e-pending','ci-dedupe-two');
           "
 
-      - name: Install Playwright Chromium
-        run: npx playwright install --with-deps chromium
+      - name: Install Playwright browsers
+        run: npx playwright install --with-deps chromium firefox webkit
 
       - name: Start Cloudflare app locally
         run: |
@@ -135,7 +141,7 @@ jobs:
             http://127.0.0.1:8787/review/ci-e2e-pending/category)" = "400"
           grep -q 'Subcategory does not belong to this category' /tmp/bad-subcategory.json
 
-      - name: Verify monthly limit persists and manual transaction works
+      - name: Verify monthly limit and manual transaction APIs
         run: |
           COOKIE='Cookie: ep_session=ci-session'
           curl -fsS -X PATCH -H "$COOKIE" -H 'Content-Type: application/json' \
@@ -146,6 +152,24 @@ jobs:
             -d '{"amount":123,"description":"CI coffee","type":"EXPENSE","categoryId":"ci-food","subcategoryId":"ci-dining","accountId":"ci-hdfc"}' \
             http://127.0.0.1:8787/transactions | grep -q 'CI coffee'
           curl -fsS -H "$COOKIE" http://127.0.0.1:8787/transactions | grep -q 'CI coffee'
+
+      - name: Verify split transfer friend and export APIs
+        run: |
+          COOKIE='Cookie: ep_session=ci-session'
+          curl -fsS -X POST -H "$COOKIE" -H 'Content-Type: application/json' \
+            -d '{"amount":900,"description":"CI split","type":"EXPENSE","categoryId":"ci-food","accountId":"ci-hdfc","split":[{"label":"Me","amount":200,"isUser":true},{"label":"Shashank","amount":300,"friendId":"ci-friend","isUser":false},{"label":"Om","amount":400,"friendId":"ci-friend-2","isUser":false}],"paidByFriendId":"ci-friend"}' \
+            http://127.0.0.1:8787/transactions > /tmp/split.json
+          grep -q '"type":"FRIEND_EXPENSE"' /tmp/split.json
+          grep -q '"paidByFriendId":"ci-friend"' /tmp/split.json
+          curl -fsS -X POST -H "$COOKIE" -H 'Content-Type: application/json' \
+            -d '{"amount":5000,"description":"CI transfer","type":"TRANSFER","accountId":"ci-hdfc","transferAccountId":"ci-axis"}' \
+            http://127.0.0.1:8787/transactions > /tmp/transfer.json
+          grep -q '"type":"TRANSFER"' /tmp/transfer.json
+          grep -q '"name":"Axis Test"' /tmp/transfer.json
+          curl -fsS -H "$COOKIE" http://127.0.0.1:8787/transactions/export.csv | grep -q 'CI transfer'
+          curl -fsS -X PATCH -H "$COOKIE" -H 'Content-Type: application/json' \
+            -d '{"phone":"+919988776655"}' \
+            http://127.0.0.1:8787/friends/ci-friend-3 | grep -q '9988776655'
 
       - name: Verify Gmail duplicate guards in D1
         run: |
