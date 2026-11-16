@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Patch, Post } from '@nestjs/common';
+import { Body, Controller, Get, Param, Patch, Post, Req, BadRequestException } from '@nestjs/common';
 import { PrismaService } from './prisma.service';
 import { ReviewStatus, TransactionType } from '@prisma/client';
 
@@ -6,16 +6,64 @@ import { ReviewStatus, TransactionType } from '@prisma/client';
 export class AppController {
   constructor(private readonly prisma: PrismaService) {}
 
-  private async user() {
-    return this.prisma.user.findUniqueOrThrow({ where: { email: 'demo@expensepilot.app' } });
-  }
-
   @Get('health')
   health() { return { ok: true }; }
 
+  private transactionDetails(message: string) {
+    const amountMatch = message.match(/(?:₹|rs\.?|inr\s*)\s*([\d,]+(?:\.\d{1,2})?)/i) ?? message.match(/\b(\d+(?:\.\d{1,2})?)\b/);
+    const amount = Number((amountMatch?.[1] ?? '0').replace(/,/g, ''));
+    const normalized = message.toLowerCase();
+    const categoryHints: Record<string, string[]> = {
+      food: ['swiggy', 'zomato', 'restaurant', 'cafe', 'coffee', 'lunch', 'dinner', 'food', 'grocery', 'blinkit', 'zepto'],
+      travel: ['uber', 'ola', 'metro', 'flight', 'train', 'cab', 'fuel', 'parking'],
+      shopping: ['amazon', 'myntra', 'shopping', 'clothes', 'store', 'mall'],
+      bills: ['rent', 'electricity', 'internet', 'recharge', 'bill', 'netflix', 'subscription'],
+      investment: ['investment', 'mutual fund', 'sip', 'stocks'],
+    };
+    const hint = Object.entries(categoryHints).find(([, words]) => words.some((word) => normalized.includes(word)))?.[0];
+    return { amount, normalized, hint, description: message.replace(/(?:₹|rs\.?|inr\s*)[\d,.]+/i, '').replace(/\s+/g, ' ').trim() || 'Transaction' };
+  }
+
+  @Post('chat/transactions')
+  async createChatTransaction(@Req() req: any, @Body() body: { message?: string }) {
+    const message = body.message?.trim();
+    if (!message) throw new Error('Please describe a transaction.');
+
+    const user = req.user;
+    const details = this.transactionDetails(message);
+    if (!details.amount || details.amount < 0) throw new Error('Please include a valid amount.');
+
+    const categories = await this.prisma.category.findMany({
+      where: { userId: user.id, archived: false },
+      include: { subcategories: true },
+    });
+    const category = categories.find((item) => item.name.toLowerCase() === details.hint)
+      ?? categories.find((item) => details.normalized.includes(item.name.toLowerCase()))
+      ?? categories.find((item) => item.name.toLowerCase() === 'other')
+      ?? categories[0];
+    const subcategory = category?.subcategories.find((item) => details.normalized.includes(item.name.toLowerCase()))
+      ?? category?.subcategories[0];
+    const type = details.hint === 'investment' ? TransactionType.INVESTMENT : TransactionType.EXPENSE;
+
+    const transaction = await this.prisma.transaction.create({
+      data: {
+        userId: user.id,
+        amount: details.amount,
+        type,
+        description: details.description,
+        merchant: details.description,
+        categoryId: category?.id ?? null,
+        subcategoryId: subcategory?.id ?? null,
+        reviewStatus: ReviewStatus.APPROVED,
+      },
+      include: { category: true, subcategory: true },
+    });
+    return transaction;
+  }
+
   @Get('bootstrap')
-  async bootstrap() {
-    const user = await this.user();
+  async bootstrap(@Req() req: any) {
+    const user = req.user;
     const [categories, accounts, friends] = await Promise.all([
       this.prisma.category.findMany({ where: { userId: user.id, archived: false }, include: { subcategories: true }, orderBy: { name: 'asc' } }),
       this.prisma.account.findMany({ where: { userId: user.id, active: true } }),
@@ -25,8 +73,8 @@ export class AppController {
   }
 
   @Get('dashboard')
-  async dashboard() {
-    const user = await this.user();
+  async dashboard(@Req() req: any) {
+    const user = req.user;
     const transactions = await this.prisma.transaction.findMany({
       where: { userId: user.id, reviewStatus: ReviewStatus.APPROVED },
       include: { category: true, splits: true },
@@ -42,7 +90,7 @@ export class AppController {
       const amount = Number(tx.amount);
       if (tx.type === TransactionType.INCOME) income += amount;
       if (tx.type === TransactionType.INVESTMENT) investments += amount;
-      if ([TransactionType.EXPENSE, TransactionType.FRIEND_EXPENSE].includes(tx.type)) {
+      if (tx.type === TransactionType.EXPENSE || tx.type === TransactionType.FRIEND_EXPENSE) {
         const mySplit = tx.splits.find((s) => s.isUser);
         expenses += tx.type === TransactionType.FRIEND_EXPENSE && mySplit ? Number(mySplit.amount) : amount;
       }
@@ -56,15 +104,15 @@ export class AppController {
     const budget = 80000;
 
     return {
-      income, expenses, investments, saved, receivable, payable: 1200, pending,
+      income, expenses, investments, saved, receivable, payable: 0, pending,
       budget, budgetUsedPercent: Math.min(100, Math.round((expenses / budget) * 100)),
       recent: transactions.slice(0, 6),
     };
   }
 
   @Get('review')
-  async review() {
-    const user = await this.user();
+  async review(@Req() req: any) {
+    const user = req.user;
     return this.prisma.transaction.findMany({
       where: { userId: user.id, reviewStatus: ReviewStatus.PENDING },
       include: { category: true, subcategory: true, account: true, importedMessage: true },
@@ -73,8 +121,8 @@ export class AppController {
   }
 
   @Patch('review/:id/approve')
-  async approve(@Param('id') id: string) {
-    const user = await this.user();
+  async approve(@Req() req: any, @Param('id') id: string) {
+    const user = req.user;
     return this.prisma.transaction.update({
       where: { id, userId: user.id },
       data: { reviewStatus: ReviewStatus.APPROVED },
@@ -82,8 +130,8 @@ export class AppController {
   }
 
   @Get('transactions')
-  async transactions() {
-    const user = await this.user();
+  async transactions(@Req() req: any) {
+    const user = req.user;
     return this.prisma.transaction.findMany({
       where: { userId: user.id },
       include: { category: true, subcategory: true, account: true, splits: { include: { friend: true } } },
@@ -92,8 +140,14 @@ export class AppController {
   }
 
   @Post('transactions')
-  async createTransaction(@Body() body: any) {
-    const user = await this.user();
+  async createTransaction(@Req() req: any, @Body() body: any) {
+    const user = req.user;
+    if (body.categoryId && !(await this.prisma.category.findFirst({ where: { id: body.categoryId, userId: user.id } }))) throw new BadRequestException('Invalid category.');
+    if (body.subcategoryId && !(await this.prisma.subcategory.findFirst({ where: { id: body.subcategoryId, categoryId: body.categoryId, category: { userId: user.id } } }))) throw new BadRequestException('Invalid subcategory.');
+    if (body.accountId && !(await this.prisma.account.findFirst({ where: { id: body.accountId, userId: user.id } }))) throw new BadRequestException('Invalid account.');
+    if (Array.isArray(body.split)) for (const split of body.split) {
+      if (split.friendId && !(await this.prisma.friend.findFirst({ where: { id: split.friendId, userId: user.id } }))) throw new BadRequestException('Invalid friend.');
+    }
     const tx = await this.prisma.transaction.create({
       data: {
         userId: user.id,
@@ -127,14 +181,14 @@ export class AppController {
   }
 
   @Get('categories')
-  async categories() {
-    const user = await this.user();
+  async categories(@Req() req: any) {
+    const user = req.user;
     return this.prisma.category.findMany({ where: { userId: user.id, archived: false }, include: { subcategories: true } });
   }
 
   @Post('categories')
-  async createCategory(@Body() body: any) {
-    const user = await this.user();
+  async createCategory(@Req() req: any, @Body() body: any) {
+    const user = req.user;
     return this.prisma.category.create({
       data: {
         userId: user.id,
@@ -149,8 +203,8 @@ export class AppController {
   }
 
   @Get('friends')
-  async friends() {
-    const user = await this.user();
+  async friends(@Req() req: any) {
+    const user = req.user;
     const friends = await this.prisma.friend.findMany({
       where: { userId: user.id },
       include: { splits: { include: { transaction: true } } },

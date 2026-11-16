@@ -1,4 +1,5 @@
 import { FormEvent, useEffect, useMemo, useState } from 'react';
+import Chat from './Chat';
 
 const API = import.meta.env.VITE_API_URL ?? 'http://localhost:4000';
 
@@ -41,7 +42,7 @@ async function getJson<T>(path:string):Promise<T> {
 }
 
 function App() {
-  const [tab,setTab] = useState<'home'|'review'|'add'|'friends'|'categories'>('home');
+  const [tab,setTab] = useState<'home'|'review'|'add'|'friends'|'categories'|'chat'>('home');
   const [boot,setBoot] = useState<Bootstrap>(demoBootstrap);
   const [dashboard,setDashboard] = useState<Dashboard>(demoDashboard);
   const [review,setReview] = useState<ReviewItem[]>(demoReview);
@@ -68,6 +69,8 @@ function App() {
     try { await fetch(API + '/review/' + id + '/approve',{method:'PATCH'}); await refresh(); } catch {}
   };
 
+  if (tab === 'chat') return <Chat onBack={() => { setTab('home'); void refresh(); }} />;
+
   return (
     <div className="app-shell">
       <div className="blob blob-a" /><div className="blob blob-b" /><div className="blob blob-c" />
@@ -90,6 +93,7 @@ function App() {
       <nav className="bottom-nav">
         <Nav active={tab==='home'} icon="⌂" label="Home" onClick={()=>setTab('home')} />
         <Nav active={tab==='review'} icon="▤" label="Review" badge={review.length || dashboard.pending} onClick={()=>setTab('review')} />
+        <Nav active={false} icon="💬" label="Chat" onClick={()=>setTab('chat')} />
         <button className="fab" onClick={()=>setTab('add')}>＋</button>
         <Nav active={tab==='friends'} icon="♟" label="Friends" onClick={()=>setTab('friends')} />
         <Nav active={tab==='categories'} icon="◫" label="Categories" onClick={()=>setTab('categories')} />

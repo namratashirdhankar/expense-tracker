@@ -433,3 +433,5 @@ body{
   .hero:before{width:92px;height:76px;font-size:9px}
   .metric b{font-size:14px}
 }
+
+.bottom-nav { grid-template-columns: 1fr 1fr 1fr 58px 1fr 1fr; }
