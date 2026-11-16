@@ -3,6 +3,7 @@
   "private": true,
   "scripts": {
     "start:dev": "nest start --watch",
+    "prebuild": "prisma generate",
     "build": "nest build",
     "start": "node dist/main.js",
     "db:push": "prisma db push",

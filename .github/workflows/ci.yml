@@ -1,19 +1,246 @@
-name: CI
+name: CI and Deploy
 
 on:
   push:
-    branches: [main, feature/expensepilot-mvp]
+    branches: [main]
   pull_request:
     branches: [main]
 
+concurrency:
+  group: expensepilot-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  build:
+  cloudflare-fullstack-test:
     runs-on: ubuntu-latest
+
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: npm install
-      - run: npm --workspace apps/api run prisma:generate
-      - run: npm run build
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Audit production dependencies
+        run: npm audit --omit=dev --audit-level=high
+
+      - name: Run frontend interaction tests
+        run: npm --workspace apps/web run test
+
+      - name: Build frontend for same-origin Worker API
+        run: npm run build:web
+        env:
+          VITE_API_URL: "."
+
+      - name: Validate Worker bundle
+        run: npm run check:worker
+
+      - name: Create local D1 database
+        run: npm run db:d1:local
+
+      - name: Seed authenticated CI scenario
+        run: |
+          npx wrangler d1 execute DB --local --config wrangler.jsonc --command "
+            INSERT INTO users (id,name,email) VALUES ('ci-user','CI User','ci@example.com');
+            INSERT INTO sessions (id,user_id,expires_at) VALUES ('ci-session','ci-user','2099-01-01T00:00:00Z');
+
+            INSERT INTO categories (id,user_id,name,icon,kind,archived) VALUES
+              ('ci-food','ci-user','Food','🍔','expense',0),
+              ('ci-travel','ci-user','Travel','✈️','expense',0),
+              ('ci-salary','ci-user','Salary','💼','income',0);
+
+            INSERT INTO subcategories (id,category_id,name) VALUES
+              ('ci-dining','ci-food','Dining'),
+              ('ci-cab','ci-travel','Cab'),
+              ('ci-salary-sub','ci-salary','Salary');
+
+            INSERT INTO accounts (id,user_id,name,type,provider,masked_id,active) VALUES
+              ('ci-hdfc','ci-user','HDFC Test','credit_card','HDFC','•••• 4242',1),
+              ('ci-axis','ci-user','Axis Test','bank','Axis','•••• 9876',1);
+
+            INSERT INTO friends (id,user_id,name,phone,avatar_seed) VALUES
+              ('ci-friend','ci-user','Shashank','+919900000001','Shashank'),
+              ('ci-friend-2','ci-user','Om','+919900000002','Om'),
+              ('ci-friend-3','ci-user','Priya',NULL,'Priya');
+
+            INSERT INTO transactions (id,user_id,amount,currency,type,review_status,description,merchant,occurred_at,category_id,subcategory_id,account_id,created_at,updated_at)
+            VALUES
+              ('ci-pending','ci-user',1250,'INR','EXPENSE','PENDING','CI pending transaction','CI Shop','2026-10-12T10:00:00Z','ci-food','ci-dining','ci-hdfc','2026-10-12T10:00:00Z','2026-10-12T10:00:00Z'),
+              ('ci-e2e-pending','ci-user',875,'INR','EXPENSE','PENDING','CI browser pending','CI Browser Shop','2026-10-12T11:00:00Z','ci-food','ci-dining','ci-hdfc','2026-10-12T11:00:00Z','2026-10-12T11:00:00Z'),
+              ('ci-salary-tx','ci-user',100000,'INR','INCOME','APPROVED','CI Salary','CI Employer','2026-10-01T09:00:00Z','ci-salary','ci-salary-sub',NULL,'2026-10-01T09:00:00Z','2026-10-01T09:00:00Z');
+
+            INSERT INTO imported_messages (id,user_id,provider,provider_message_id,sender,subject,confidence,transaction_id,dedupe_key)
+            VALUES
+              ('ci-msg','ci-user','gmail','ci-message','alerts@hdfcbank.net','CI transaction','high','ci-pending','ci-dedupe-one'),
+              ('ci-e2e-msg','ci-user','gmail','ci-e2e-message','alerts@hdfcbank.net','CI browser transaction','high','ci-e2e-pending','ci-dedupe-two');
+          "
+
+      - name: Install Playwright browsers
+        run: npx playwright install --with-deps chromium firefox webkit
+
+      - name: Start Cloudflare app locally
+        run: |
+          npx wrangler dev --config wrangler.jsonc --port 8787 > /tmp/expensepilot-worker.log 2>&1 &
+          echo $! > /tmp/expensepilot-worker.pid
+
+      - name: Wait for Worker
+        run: |
+          for i in {1..30}; do
+            if curl -fsS http://127.0.0.1:8787/health > /dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          cat /tmp/expensepilot-worker.log
+          exit 1
+
+      - name: Verify Google auth mode and login gate
+        run: |
+          curl -fsS http://127.0.0.1:8787/health | grep -q '"auth":"google"'
+          curl -fsS http://127.0.0.1:8787/ | grep -q "Continue with Google"
+          test "$(curl -s -o /tmp/bootstrap.json -w '%{http_code}' http://127.0.0.1:8787/bootstrap)" = "401"
+          grep -q "Authentication required" /tmp/bootstrap.json
+
+      - name: Verify approve never loses transactions
+        run: |
+          COOKIE='Cookie: ep_session=ci-session'
+          curl -fsS -H "$COOKIE" http://127.0.0.1:8787/review | grep -q 'ci-pending'
+          curl -fsS -X PATCH -H "$COOKIE" -H 'Content-Type: application/json' \
+            -d '{"categoryId":"ci-food","subcategoryId":"ci-dining"}' \
+            http://127.0.0.1:8787/review/ci-pending/approve | grep -q '"ok":true'
+          if curl -fsS -H "$COOKIE" http://127.0.0.1:8787/review | grep -q 'ci-pending'; then
+            echo 'Approved transaction remained in Review'
+            exit 1
+          fi
+          curl -fsS -H "$COOKIE" http://127.0.0.1:8787/transactions > /tmp/transactions.json
+          grep -q 'ci-pending' /tmp/transactions.json
+          grep -q '"reviewStatus":"APPROVED"' /tmp/transactions.json
+
+      - name: Verify Review category tagging persists
+        run: |
+          COOKIE='Cookie: ep_session=ci-session'
+          curl -fsS -X PATCH -H "$COOKIE" -H 'Content-Type: application/json' \
+            -d '{"categoryId":"ci-travel","subcategoryId":"ci-cab"}' \
+            http://127.0.0.1:8787/review/ci-e2e-pending/category | grep -q '"ok":true'
+          curl -fsS -H "$COOKIE" http://127.0.0.1:8787/review > /tmp/review-tagged.json
+          grep -q '"id":"ci-travel"' /tmp/review-tagged.json
+          grep -q '"id":"ci-cab"' /tmp/review-tagged.json
+
+      - name: Verify invalid Review categories are rejected
+        run: |
+          COOKIE='Cookie: ep_session=ci-session'
+          test "$(curl -s -o /tmp/bad-category.json -w '%{http_code}' -X PATCH -H "$COOKIE" -H 'Content-Type: application/json' \
+            -d '{"categoryId":"not-a-category"}' \
+            http://127.0.0.1:8787/review/ci-e2e-pending/category)" = "404"
+          grep -q 'Category not found' /tmp/bad-category.json
+          test "$(curl -s -o /tmp/bad-subcategory.json -w '%{http_code}' -X PATCH -H "$COOKIE" -H 'Content-Type: application/json' \
+            -d '{"categoryId":"ci-food","subcategoryId":"ci-cab"}' \
+            http://127.0.0.1:8787/review/ci-e2e-pending/category)" = "400"
+          grep -q 'Subcategory does not belong to this category' /tmp/bad-subcategory.json
+
+      - name: Verify monthly limit and manual transaction APIs
+        run: |
+          COOKIE='Cookie: ep_session=ci-session'
+          curl -fsS -X PATCH -H "$COOKIE" -H 'Content-Type: application/json' \
+            -d '{"monthlySpendingLimit":60000}' \
+            http://127.0.0.1:8787/settings/monthly-spending-limit | grep -q '60000'
+          curl -fsS -H "$COOKIE" http://127.0.0.1:8787/dashboard | grep -q '"budget":60000'
+          curl -fsS -X POST -H "$COOKIE" -H 'Content-Type: application/json' \
+            -d '{"amount":123,"description":"CI coffee","type":"EXPENSE","categoryId":"ci-food","subcategoryId":"ci-dining","accountId":"ci-hdfc"}' \
+            http://127.0.0.1:8787/transactions | grep -q 'CI coffee'
+          curl -fsS -H "$COOKIE" http://127.0.0.1:8787/transactions | grep -q 'CI coffee'
+
+      - name: Verify split transfer friend and export APIs
+        run: |
+          COOKIE='Cookie: ep_session=ci-session'
+          curl -fsS -X POST -H "$COOKIE" -H 'Content-Type: application/json' \
+            -d '{"amount":900,"description":"CI split","type":"EXPENSE","categoryId":"ci-food","accountId":"ci-hdfc","split":[{"label":"Me","amount":200,"isUser":true},{"label":"Shashank","amount":300,"friendId":"ci-friend","isUser":false},{"label":"Om","amount":400,"friendId":"ci-friend-2","isUser":false}],"paidByFriendId":"ci-friend"}' \
+            http://127.0.0.1:8787/transactions > /tmp/split.json
+          grep -q '"type":"FRIEND_EXPENSE"' /tmp/split.json
+          grep -q '"paidByFriendId":"ci-friend"' /tmp/split.json
+          curl -fsS -X POST -H "$COOKIE" -H 'Content-Type: application/json' \
+            -d '{"amount":5000,"description":"CI transfer","type":"TRANSFER","accountId":"ci-hdfc","transferAccountId":"ci-axis"}' \
+            http://127.0.0.1:8787/transactions > /tmp/transfer.json
+          grep -q '"type":"TRANSFER"' /tmp/transfer.json
+          grep -q '"name":"Axis Test"' /tmp/transfer.json
+          curl -fsS -H "$COOKIE" http://127.0.0.1:8787/transactions/export.csv | grep -q 'CI transfer'
+          curl -fsS -X PATCH -H "$COOKIE" -H 'Content-Type: application/json' \
+            -d '{"phone":"+919988776655"}' \
+            http://127.0.0.1:8787/friends/ci-friend-3 | grep -q '9988776655'
+
+      - name: Verify Gmail duplicate guards in D1
+        run: |
+          cat > /tmp/dedupe.sql <<'SQL'
+          INSERT OR IGNORE INTO imported_messages (id,user_id,provider,provider_message_id,sender,subject,confidence,dedupe_key)
+            VALUES ('ci-dedupe-a','ci-user','gmail','ci-dedupe-message-a','alerts@hdfcbank.net','Dedup A','high','same-bank-transaction');
+          INSERT OR IGNORE INTO imported_messages (id,user_id,provider,provider_message_id,sender,subject,confidence,dedupe_key)
+            VALUES ('ci-dedupe-b','ci-user','gmail','ci-dedupe-message-b','alerts@hdfcbank.net','Dedup B','high','same-bank-transaction');
+          SQL
+          npx wrangler d1 execute DB --local --config wrangler.jsonc --file /tmp/dedupe.sql
+          result="$(npx wrangler d1 execute DB --local --config wrangler.jsonc --command "SELECT COUNT(*) AS count FROM imported_messages WHERE user_id='ci-user' AND dedupe_key='same-bank-transaction';")"
+          echo "$result" | grep -q '"count": 1'
+
+      - name: Run real browser end-to-end tests
+        env:
+          E2E_BASE_URL: http://127.0.0.1:8787
+        run: npm --workspace apps/web run test:e2e
+
+      - name: Verify demo user was removed by migrations
+        run: |
+          result="$(npx wrangler d1 execute DB --local --config wrangler.jsonc --command "SELECT COUNT(*) AS count FROM users WHERE email = 'demo@expensepilot.app';")"
+          echo "$result" | grep -q '"count": 0'
+
+      - name: Upload Playwright report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: apps/web/playwright-report
+          if-no-files-found: ignore
+
+      - name: Print Worker logs on failure
+        if: failure()
+        run: cat /tmp/expensepilot-worker.log || true
+
+  deploy-cloudflare:
+    name: Deploy full app to Cloudflare
+    needs: cloudflare-fullstack-test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production
+
+    permissions:
+      contents: read
+
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Validate Cloudflare credentials
+        run: |
+          test -n "$CLOUDFLARE_API_TOKEN" || (echo "Missing GitHub secret: CLOUDFLARE_API_TOKEN" && exit 1)
+          test -n "$CLOUDFLARE_ACCOUNT_ID" || (echo "Missing GitHub secret: CLOUDFLARE_ACCOUNT_ID" && exit 1)
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Build production frontend
+        run: npm run build:web
+        env:
+          VITE_API_URL: "."
+
+      - name: Deploy Worker and static assets
+        run: npm --workspace apps/worker run deploy
+
+      - name: Apply D1 migrations
+        run: npm --workspace apps/worker run db:migrate:remote

@@ -64,11 +64,31 @@ export class AppController {
   @Get('bootstrap')
   async bootstrap(@Req() req: any) {
     const user = req.user;
-    const [categories, accounts, friends] = await Promise.all([
-      this.prisma.category.findMany({ where: { userId: user.id, archived: false }, include: { subcategories: true }, orderBy: { name: 'asc' } }),
+    const [categories, accounts, rawFriends] = await Promise.all([
+      this.prisma.category.findMany({
+        where: { userId: user.id, archived: false },
+        include: { subcategories: true },
+        orderBy: { name: 'asc' },
+      }),
       this.prisma.account.findMany({ where: { userId: user.id, active: true } }),
-      this.prisma.friend.findMany({ where: { userId: user.id }, orderBy: { name: 'asc' } }),
+      this.prisma.friend.findMany({
+        where: { userId: user.id },
+        include: { splits: { include: { transaction: true } } },
+        orderBy: { name: 'asc' },
+      }),
     ]);
+
+    const friends = rawFriends.map((friend) => ({
+      id: friend.id,
+      userId: friend.userId,
+      name: friend.name,
+      email: friend.email,
+      avatarSeed: friend.avatarSeed,
+      owed: friend.splits
+        .filter((split) => !split.isUser && split.transaction.type === TransactionType.FRIEND_EXPENSE)
+        .reduce((sum, split) => sum + Number(split.amount), 0),
+    }));
+
     return { user, categories, accounts, friends };
   }
 
@@ -91,21 +111,32 @@ export class AppController {
       if (tx.type === TransactionType.INCOME) income += amount;
       if (tx.type === TransactionType.INVESTMENT) investments += amount;
       if (tx.type === TransactionType.EXPENSE || tx.type === TransactionType.FRIEND_EXPENSE) {
-        const mySplit = tx.splits.find((s) => s.isUser);
+        const mySplit = tx.splits.find((split) => split.isUser);
         expenses += tx.type === TransactionType.FRIEND_EXPENSE && mySplit ? Number(mySplit.amount) : amount;
       }
       if (tx.type === TransactionType.FRIEND_EXPENSE) {
-        receivable += tx.splits.filter((s) => !s.isUser).reduce((sum, s) => sum + Number(s.amount), 0);
+        receivable += tx.splits
+          .filter((split) => !split.isUser)
+          .reduce((sum, split) => sum + Number(split.amount), 0);
       }
     }
 
-    const pending = await this.prisma.transaction.count({ where: { userId: user.id, reviewStatus: ReviewStatus.PENDING } });
+    const pending = await this.prisma.transaction.count({
+      where: { userId: user.id, reviewStatus: ReviewStatus.PENDING },
+    });
     const saved = income - expenses - investments;
     const budget = 80000;
 
     return {
-      income, expenses, investments, saved, receivable, payable: 0, pending,
-      budget, budgetUsedPercent: Math.min(100, Math.round((expenses / budget) * 100)),
+      income,
+      expenses,
+      investments,
+      saved,
+      receivable,
+      payable: 0,
+      pending,
+      budget,
+      budgetUsedPercent: Math.min(100, Math.round((expenses / budget) * 100)),
       recent: transactions.slice(0, 6),
     };
   }
@@ -134,7 +165,12 @@ export class AppController {
     const user = req.user;
     return this.prisma.transaction.findMany({
       where: { userId: user.id },
-      include: { category: true, subcategory: true, account: true, splits: { include: { friend: true } } },
+      include: {
+        category: true,
+        subcategory: true,
+        account: true,
+        splits: { include: { friend: true } },
+      },
       orderBy: { occurredAt: 'desc' },
     });
   }
@@ -152,7 +188,9 @@ export class AppController {
       data: {
         userId: user.id,
         amount: Number(body.amount),
-        type: body.split?.length ? TransactionType.FRIEND_EXPENSE : (body.type ?? TransactionType.EXPENSE),
+        type: body.split?.length
+          ? TransactionType.FRIEND_EXPENSE
+          : (body.type ?? TransactionType.EXPENSE),
         description: body.description || 'Transaction',
         categoryId: body.categoryId || null,
         subcategoryId: body.subcategoryId || null,
@@ -164,12 +202,12 @@ export class AppController {
 
     if (Array.isArray(body.split) && body.split.length) {
       await this.prisma.transactionSplit.createMany({
-        data: body.split.map((s: any) => ({
+        data: body.split.map((split: any) => ({
           transactionId: tx.id,
-          friendId: s.friendId || null,
-          label: s.label,
-          amount: Number(s.amount),
-          isUser: Boolean(s.isUser),
+          friendId: split.friendId || null,
+          label: split.label,
+          amount: Number(split.amount),
+          isUser: Boolean(split.isUser),
         })),
       });
     }
@@ -214,8 +252,8 @@ export class AppController {
     return friends.map((friend) => ({
       ...friend,
       owed: friend.splits
-        .filter((s) => !s.isUser && s.transaction.type === TransactionType.FRIEND_EXPENSE)
-        .reduce((sum, s) => sum + Number(s.amount), 0),
+        .filter((split) => !split.isUser && split.transaction.type === TransactionType.FRIEND_EXPENSE)
+        .reduce((sum, split) => sum + Number(split.amount), 0),
     }));
   }
 }

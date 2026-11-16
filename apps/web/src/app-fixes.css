@@ -1,0 +1,66 @@
+/* Final layout and interaction fixes. Loaded after the legacy theme so these rules win. */
+.app-shell{overflow-x:hidden}
+.brandbar{gap:12px;padding:18px 18px 12px;min-height:72px}
+.brand-copy{min-width:0;flex:1}
+.header-actions{display:flex;align-items:center;justify-content:flex-end;gap:9px;flex:0 0 auto}
+.sync-button{border:2px solid #203c34;border-radius:999px;background:#174b3b;color:#fff;padding:8px 11px;font-weight:900;font-size:11px;box-shadow:2px 3px 0 #203c34;white-space:nowrap;min-height:36px}
+.sync-button:disabled{opacity:.65;cursor:wait}
+.avatar{flex:0 0 38px}
+.app-status{position:sticky;top:71px;z-index:19;margin:0 18px 8px;background:#dff5ea;border:2px solid #203c34;border-radius:14px;box-shadow:3px 3px 0 #203c34;padding:9px 10px;display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;font-weight:700}
+.app-status.error{background:#ffd8df}
+.app-status button{border:0;background:transparent;color:#203c34;font-size:18px;line-height:1;padding:0 2px}
+.loading-card{margin-top:18vh;background:#fffdf5;border:2px solid #203c34;box-shadow:5px 6px 0 #203c34;border-radius:24px;padding:28px;display:flex;align-items:center;justify-content:center;gap:11px;font-weight:800}
+.spinner{width:18px;height:18px;border:3px solid #d5cec2;border-top-color:#174b3b;border-radius:50%;animation:spin .7s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+.app-error{font-size:28px;margin-top:40px}.app-error .primary-wide{margin-top:10px}
+
+/* Bottom nav previously had six children but only five columns. */
+.bottom-nav.six-nav{grid-template-columns:repeat(6,minmax(0,1fr));padding:7px 6px;gap:1px}
+.bottom-nav.six-nav .fab{justify-self:center;width:52px;height:52px;font-size:27px;transform:translateY(-12px)}
+.nav-item{min-width:0;padding:4px 1px}.nav-item small{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+/* Make the header/card content behave on narrow phones. */
+.screen{padding-left:16px;padding-right:16px}
+.hero h1{max-width:275px}
+.metric-grid{grid-template-columns:repeat(3,minmax(0,1fr))}.metric{min-width:0}.metric b{overflow:hidden;text-overflow:ellipsis}
+.category-row{grid-template-columns:repeat(4,minmax(0,1fr))}
+.quick-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+.quick-card{min-width:0}.quick-card>div{min-width:0}.quick-card b,.quick-card small{overflow-wrap:anywhere}
+
+/* Monthly limit lives inside the spending card instead of being portaled into it. */
+.budget-title-row{display:flex;justify-content:space-between;align-items:center;gap:10px;font-size:12px}
+.budget-title-row span{text-align:right}
+.budget-limit-row{margin-top:10px;padding-top:10px;border-top:1px solid rgba(255,255,255,.25);display:flex;align-items:center;justify-content:space-between;gap:12px}
+.budget-limit-row>div{display:flex;flex-direction:column;gap:2px}.budget-limit-row small{opacity:.78}.budget-limit-row b{font-size:14px}
+.budget-edit{border:1.5px solid rgba(255,255,255,.7);background:rgba(255,255,255,.12);color:#fff;border-radius:999px;padding:7px 10px;font-size:10px;font-weight:800;white-space:nowrap}
+.budget-limit-form{margin-top:10px;padding-top:10px;border-top:1px solid rgba(255,255,255,.25);display:grid;gap:8px}.budget-limit-form label>small{display:block;margin-bottom:5px}.limit-input{display:flex;align-items:center;gap:5px;background:#fff;color:#203c34;border:2px solid #203c34;border-radius:11px;padding:7px 9px}.limit-input input{border:0;outline:0;background:transparent;width:100%;min-width:0;font-weight:800;color:#203c34}.limit-actions{display:flex;gap:7px}.limit-actions button{border:2px solid #203c34;border-radius:10px;padding:7px 11px;font-size:10px;font-weight:800}.limit-actions button:first-child{background:#ffd84c;color:#203c34}.limit-actions button:last-child{background:#fffdf5;color:#203c34}.inline-error{color:#ffd7dd;font-weight:800}
+
+/* Review cards: action row no longer pushes the approve button outside the card. */
+.review-title-row,.transaction-title-row{align-items:flex-start}.review-title-row b,.transaction-title-row b{min-width:0;overflow-wrap:anywhere}.review-title-row strong,.transaction-title-row strong{flex:0 0 auto;white-space:nowrap}
+.review-action-row{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:3px}.review-action-row .suggestion{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}.review-action-row .approve{flex:0 0 auto;min-width:72px}.approve:disabled{opacity:.6;cursor:wait}
+
+.transaction-card{align-items:flex-start}.transaction-main{min-width:0}.transaction-bottom{gap:8px}.transaction-bottom small{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.status-chip{flex:0 0 auto}
+.transaction-search input{min-width:0}
+
+.form-card select,.form-card input{min-width:0}.two-col{grid-template-columns:repeat(2,minmax(0,1fr))}.save-bar{left:auto;right:auto}
+.friend-list article{grid-template-columns:auto 1fr}.friend-list article>div:nth-child(2){min-width:0}
+.category-list article{grid-template-columns:auto 1fr}.category-list article>div:nth-child(2){min-width:0}
+.mini-empty{grid-column:1/-1;text-align:center;padding:16px;color:#6f7c76;font-size:12px}
+.link-button{border:0;background:transparent;color:#174b3b;font-size:11px;font-weight:800;padding:4px}
+
+@media(max-width:420px){
+  .brand{font-size:22px}.tagline{font-size:9px}.avatar{width:34px;height:34px;flex-basis:34px}.sync-button{padding:7px 9px;font-size:10px}
+  .brandbar{padding-left:14px;padding-right:14px}.screen{padding-left:13px;padding-right:13px}
+  .hero{padding:22px 18px}.hero h1{font-size:36px;max-width:245px}.hero-art{font-size:48px;right:10px}
+  .metric-grid{gap:6px}.metric{padding:11px 7px}.metric b{font-size:13px}.metric small{font-size:9px}
+  .category-row{grid-template-columns:repeat(2,minmax(0,1fr))}.quick-grid{grid-template-columns:1fr}
+  .two-col{grid-template-columns:1fr}.page-intro{padding:18px}.page-intro h1,.friends-hero h1{font-size:27px}
+  .bottom-nav.six-nav{width:calc(100% - 12px);bottom:6px;height:70px;border-radius:24px}.bottom-nav.six-nav .fab{width:46px;height:46px;font-size:25px}.nav-icon{font-size:19px}.nav-item small{font-size:7px}
+  .review-card{padding:12px;gap:9px}.merchant-logo{width:39px;height:39px;font-size:20px}.review-action-row{align-items:stretch;flex-direction:column}.review-action-row .suggestion{white-space:normal}.review-action-row .approve{width:100%}
+  .app-status{top:67px;margin-left:13px;margin-right:13px}
+}
+
+@media(max-width:340px){
+  .tagline{display:none}.sync-button{font-size:0}.sync-button:after{content:'↻';font-size:15px}.header-actions{gap:6px}
+  .bottom-nav.six-nav .nav-item small{display:none}.bottom-nav.six-nav{height:62px}.bottom-nav.six-nav .fab{transform:translateY(-9px)}
+}
