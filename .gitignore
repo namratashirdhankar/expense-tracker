@@ -6,3 +6,5 @@ dist/
 .run/
 *.tsbuildinfo
 .expo/
+apps/web/playwright-report/
+apps/web/test-results/
