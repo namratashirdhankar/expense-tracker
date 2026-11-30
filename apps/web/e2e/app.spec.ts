@@ -73,6 +73,68 @@ test.describe('ExpensePilot real Worker + D1 flows', () => {
     expect(approved.subcategory?.id).toBe('ci-cab');
   });
 
+  test('learns a merchant rule in Review, applies it to other transactions, pre-fills new ones and deletes it', async ({ page }, testInfo) => {
+    // Each project has its own merchant: ci-rule-{a,b,c}-<project> (see "Seed authenticated CI scenario" in ci.yml).
+    const project = testInfo.project.name;
+    const merchant = `Ruleshop ${project}`;
+    await page.goto('/');
+    await waitForHome(page);
+    await openTab(page, 'Review');
+    const card = page.locator('.review-card').filter({ has: page.getByText(merchant, { exact: true }) }).filter({ hasText: '₹411' });
+    await expect(card).toHaveCount(1);
+    const categorySaved = page.waitForResponse(r => r.url().includes(`/review/ci-rule-a-${project}/category`) && r.request().method() === 'PATCH' && r.ok());
+    await card.getByRole('button', { name: /Travel/i }).click();
+    await categorySaved;
+    const subcategorySaved = page.waitForResponse(r => r.url().includes(`/review/ci-rule-a-${project}/category`) && r.request().method() === 'PATCH' && r.ok());
+    await card.getByLabel(`Subcategory for ${merchant}`, { exact: true }).selectOption('ci-cab');
+    await subcategorySaved;
+
+    const prompt = page.getByRole('dialog', { name: 'Apply merchant rule' });
+    await expect(prompt).toContainText(`Apply to 2 other ${merchant} transactions?`);
+    await expect(prompt).toContainText('Travel › Cab');
+    await expect(prompt).toContainText('1 pending, 1 already approved');
+    const applied = page.waitForResponse(r => /\/merchant-rules\/[^/]+\/apply$/.test(new URL(r.url()).pathname) && r.request().method() === 'POST' && r.ok());
+    await prompt.getByRole('button', { name: 'Yes, apply' }).click();
+    expect((await (await applied).json()).updated).toBe(2);
+    await expect(prompt).toHaveCount(0);
+    const transactions = await (await page.request.get('/transactions')).json();
+    for (const [id, status] of [[`ci-rule-b-${project}`, 'PENDING'], [`ci-rule-c-${project}`, 'APPROVED']]) {
+      const tx = transactions.find((t: any) => t.id === id);
+      expect(tx.category?.id).toBe('ci-travel');
+      expect(tx.subcategory?.id).toBe('ci-cab');
+      expect(tx.reviewStatus).toBe(status); // applying a rule never approves anything
+    }
+
+    // A new transaction from the same merchant, as a raw card narration without a category.
+    const createdResponse = await page.request.post('/transactions', { data: {
+      amount: 414, description: `Ruleshop refill ${project}`, merchant: `POS 4242 RULESHOP ${project.toUpperCase()} BANGALORE`, type: 'EXPENSE', accountId: 'ci-hdfc',
+    } });
+    expect(createdResponse.ok()).toBeTruthy();
+    const created = await createdResponse.json();
+    expect(created.reviewStatus).toBe('PENDING');
+    expect(created.categorySource).toBe('rule');
+    expect(created.category?.id).toBe('ci-travel');
+    expect(created.subcategory?.id).toBe('ci-cab');
+    await page.reload();
+    await waitForHome(page);
+    await openTab(page, 'Review');
+    const newCard = page.locator('.review-card').filter({ hasText: '₹414' }).filter({ hasText: new RegExp(`Ruleshop ${project}`, 'i') });
+    await expect(newCard).toHaveCount(1);
+    await expect(newCard).toContainText('From your rule');
+    await expect(newCard.getByRole('button', { name: /Travel/i })).toHaveAttribute('aria-pressed', 'true');
+
+    await openTab(page, 'Categories');
+    const rules = page.getByRole('region', { name: 'Merchant rules' });
+    const deleteRule = rules.getByRole('button', { name: `Delete rule for ${merchant}`, exact: true });
+    await expect(deleteRule).toBeVisible();
+    const deleted = page.waitForResponse(r => r.url().includes('/merchant-rules/') && r.request().method() === 'DELETE' && r.ok());
+    await deleteRule.click();
+    await deleted;
+    await expect(deleteRule).toHaveCount(0);
+    const remaining = await (await page.request.get('/merchant-rules')).json();
+    expect(remaining.some((rule: any) => rule.merchantName === merchant)).toBe(false);
+  });
+
   test('monthly spending limit survives a full reload', async ({ page }) => {
     await page.goto('/');
     await waitForHome(page);
