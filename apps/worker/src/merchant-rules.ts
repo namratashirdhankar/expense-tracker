@@ -115,17 +115,112 @@ export async function previewOthers(db: D1Database, userId: string, ruleId: stri
   return { count, pending, approved: count - pending };
 }
 
-/** Recategorize the user's other transactions of the rule's merchant. Review status is never changed. */
-export async function applyRuleToOthers(db: D1Database, userId: string, ruleId: string) {
+/**
+ * Recategorize the user's other transactions of the rule's merchant. Review status is never changed.
+ * The previous category of every changed row is recorded so the apply can be undone (see undoRuleApplication).
+ */
+export async function applyRuleToOthers(db: D1Database, userId: string, ruleId: string, now = new Date()) {
   const rule = await ruleWithKind(db, userId, ruleId);
   if (!rule) return null;
   await ensureMerchantKeys(db, userId);
   const where = othersWhere({ ...rule, user_id: userId });
-  const result = await db.prepare(`
-    UPDATE transactions SET category_id = ?, subcategory_id = ?, category_source = 'rule', updated_at = ?
-    WHERE ${where.sql}
-  `).bind(rule.category_id, rule.subcategory_id ?? null, new Date().toISOString(), ...where.params).run();
-  return { updated: Number(result.meta?.changes || 0) };
+  const previous = (await db.prepare(`
+    SELECT id, category_id, subcategory_id, category_source FROM transactions WHERE ${where.sql}
+  `).bind(...where.params).all<Row>()).results;
+  if (!previous.length) return { updated: 0, applicationId: null };
+  const applicationId = crypto.randomUUID();
+  const stamp = now.toISOString();
+  const ids = JSON.stringify(previous.map(row => row.id));
+  // One transaction: record the undo snapshot, then update exactly the snapshotted rows that still differ
+  // (a row inserted or changed between the SELECT and this batch is never touched without a snapshot).
+  const [, update] = await db.batch([
+    db.prepare(`
+      INSERT INTO merchant_rule_applications (id, user_id, rule_id, category_id, subcategory_id, previous, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).bind(applicationId, userId, ruleId, rule.category_id, rule.subcategory_id ?? null, JSON.stringify(previous), stamp),
+    db.prepare(`
+      UPDATE transactions SET category_id = ?, subcategory_id = ?, category_source = 'rule', updated_at = ?
+      WHERE id IN (SELECT value FROM json_each(?)) AND ${where.sql}
+    `).bind(rule.category_id, rule.subcategory_id ?? null, stamp, ids, ...where.params),
+  ]);
+  const updated = Number(update?.meta?.changes || 0);
+  await db.prepare('UPDATE merchant_rule_applications SET updated_count = ? WHERE id = ?').bind(updated, applicationId).run();
+  return { updated, applicationId };
+}
+
+export const UNDO_WINDOW_MS = 10 * 60 * 1000;
+const APPLICATION_RETENTION_MS = 24 * 60 * 60 * 1000;
+
+export type UndoResult =
+  | { status: 'not_found' }
+  | { status: 'expired' }
+  | { status: 'ok'; restored: number; skipped: number; alreadyUndone: boolean };
+
+/**
+ * Undo an "apply to others": restore each affected row's previous category_id / subcategory_id / category_source.
+ * - User-scoped (another user's application is "not found"), allowed for UNDO_WINDOW_MS after the apply.
+ * - Idempotent: a second undo restores nothing and returns the first undo's counts.
+ * - Never clobbers later edits: only rows that still carry exactly what the apply wrote (the rule's category,
+ *   subcategory and category_source = 'rule') are restored; the rest are reported as skipped. Rows whose
+ *   previous category or subcategory has since been deleted are skipped too.
+ */
+export async function undoRuleApplication(db: D1Database, userId: string, applicationId: string, now = new Date()): Promise<UndoResult> {
+  const app = await db.prepare('SELECT * FROM merchant_rule_applications WHERE id = ? AND user_id = ?').bind(applicationId, userId).first<Row>();
+  if (!app) return { status: 'not_found' };
+  if (app.undone_at) return { status: 'ok', restored: Number(app.restored_count || 0), skipped: Number(app.skipped_count || 0), alreadyUndone: true };
+  if (now.getTime() - Date.parse(app.created_at) > UNDO_WINDOW_MS) return { status: 'expired' };
+  const stamp = now.toISOString();
+  // Claim the undo first so concurrent requests restore at most once.
+  const claim = await db.prepare('UPDATE merchant_rule_applications SET undone_at = ? WHERE id = ? AND user_id = ? AND undone_at IS NULL')
+    .bind(stamp, applicationId, userId).run();
+  if (!Number(claim.meta?.changes || 0)) return undoRuleApplication(db, userId, applicationId, now);
+  const total = (JSON.parse(app.previous || '[]') as unknown[]).length;
+  const restore = await db.prepare(`
+    UPDATE transactions
+    SET category_id = p.category_id, subcategory_id = p.subcategory_id, category_source = p.category_source, updated_at = ?
+    FROM (
+      SELECT json_extract(value, '$.id') AS id, json_extract(value, '$.category_id') AS category_id,
+        json_extract(value, '$.subcategory_id') AS subcategory_id, json_extract(value, '$.category_source') AS category_source
+      FROM json_each(?)
+    ) AS p
+    WHERE transactions.id = p.id AND transactions.user_id = ?
+      AND transactions.category_id IS ? AND transactions.subcategory_id IS ? AND transactions.category_source = 'rule'
+      AND (p.category_id IS NULL OR EXISTS (SELECT 1 FROM categories c WHERE c.id = p.category_id AND c.user_id = ?))
+      AND (p.subcategory_id IS NULL OR EXISTS (SELECT 1 FROM subcategories s WHERE s.id = p.subcategory_id AND s.category_id = p.category_id))
+  `).bind(stamp, app.previous, userId, app.category_id ?? null, app.subcategory_id ?? null, userId).run();
+  const restored = Number(restore.meta?.changes || 0);
+  const skipped = Math.max(0, total - restored);
+  await db.prepare('UPDATE merchant_rule_applications SET restored_count = ?, skipped_count = ? WHERE id = ?').bind(restored, skipped, applicationId).run();
+  return { status: 'ok', restored, skipped, alreadyUndone: false };
+}
+
+/** Daily cleanup (scheduled handler): undo records are only useful for minutes; drop them after a day. */
+export async function cleanupRuleApplications(db: D1Database, now = new Date()) {
+  const cutoff = new Date(now.getTime() - APPLICATION_RETENTION_MS).toISOString();
+  const result = await db.prepare('DELETE FROM merchant_rule_applications WHERE created_at < ?').bind(cutoff).run();
+  return { ruleApplicationsDeleted: Number(result.meta?.changes || 0) };
+}
+
+/** Which rule would categorize a new transaction with this merchant text and type (Add form "Auto" hint). */
+export async function matchRule(db: D1Database, userId: string, text: string, type = 'EXPENSE') {
+  const merchant = normalizeMerchant(text);
+  const rule = await findRule(db, userId, merchant.key, type.toUpperCase());
+  if (!rule) return { merchantKey: merchant.key, match: null };
+  const row = await db.prepare(`
+    SELECT r.merchant_name, c.name AS category_name, c.icon AS category_icon, s.name AS subcategory_name
+    FROM merchant_rules r JOIN categories c ON c.id = r.category_id
+    LEFT JOIN subcategories s ON s.id = r.subcategory_id
+    WHERE r.id = ? AND r.user_id = ?
+  `).bind(rule.ruleId, userId).first<Row>();
+  return {
+    merchantKey: merchant.key,
+    match: {
+      ruleId: rule.ruleId,
+      merchantName: row?.merchant_name || merchant.name,
+      category: { id: rule.categoryId, name: row?.category_name, icon: row?.category_icon || null },
+      subcategory: rule.subcategoryId ? { id: rule.subcategoryId, name: row?.subcategory_name } : null,
+    },
+  };
 }
 
 export async function listRules(db: D1Database, userId: string) {
@@ -150,11 +245,31 @@ export async function listRules(db: D1Database, userId: string) {
   }));
 }
 
-export const isMerchantRulesPath = (path: string) => path === '/merchant-rules' || /^\/merchant-rules\/[^/]+(?:\/apply)?$/.test(path);
+export const isMerchantRulesPath = (path: string) => path === '/merchant-rules'
+  || /^\/merchant-rules\/[^/]+(?:\/apply)?$/.test(path)
+  || /^\/merchant-rules\/applications\/[^/]+\/undo$/.test(path);
 
-/** GET /merchant-rules, DELETE /merchant-rules/:id, GET (preview) and POST /merchant-rules/:id/apply. */
+/**
+ * GET /merchant-rules, GET /merchant-rules/match?text=&type=, DELETE /merchant-rules/:id,
+ * GET (preview) and POST /merchant-rules/:id/apply, POST /merchant-rules/applications/:id/undo.
+ */
 export async function merchantRulesRequest(request: Request, db: D1Database, userId: string): Promise<Response> {
-  const path = new URL(request.url).pathname;
+  const url = new URL(request.url);
+  const path = url.pathname;
+  if (path === '/merchant-rules/match') {
+    if (request.method !== 'GET') return json({ error: 'Method not allowed' }, 405);
+    const text = (url.searchParams.get('text') || '').slice(0, 200);
+    const type = (url.searchParams.get('type') || 'EXPENSE').toUpperCase();
+    return json(await matchRule(db, userId, text, type));
+  }
+  const undo = path.match(/^\/merchant-rules\/applications\/([^/]+)\/undo$/);
+  if (undo) {
+    if (request.method !== 'POST') return json({ error: 'Method not allowed' }, 405);
+    const result = await undoRuleApplication(db, userId, decodeURIComponent(undo[1]));
+    if (result.status === 'not_found') return json({ error: 'Nothing to undo' }, 404);
+    if (result.status === 'expired') return json({ error: 'Undo is no longer available for this change.' }, 410);
+    return json({ ok: true, restored: result.restored, skipped: result.skipped, alreadyUndone: result.alreadyUndone });
+  }
   if (path === '/merchant-rules') {
     if (request.method !== 'GET') return json({ error: 'Method not allowed' }, 405);
     return json(await listRules(db, userId));
