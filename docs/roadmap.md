@@ -18,7 +18,7 @@ Prioritized backlog based on a product comparison with Fold Money. Priority: **P
    - [ ] Set `OPENAI_API_KEY` with `npx wrangler secret put OPENAI_API_KEY`
    - [ ] Merge the PR so the deploy job applies migrations 0006/0007 and deploys the Worker and cron
 4. [x] **Merchant rules** (branch `feat/merchant-rules`, see P0 below)
-5. [ ] **Merchant name normalization and tags** (normalization done on `feat/merchant-rules`; tags still to do)
+5. [x] **Merchant name normalization and tags** (normalization on `feat/merchant-rules`, tags on `feat/tags`)
 
 ## P0 — Smarter categorization (no new integrations needed)
 
@@ -34,10 +34,11 @@ Prioritized backlog based on a product comparison with Fold Money. Priority: **P
   - [x] Strip UPI/card/NEFT prefixes, reference numbers and bank codes (e.g. `UPI/DR/4123/ZOMATO/YESB` → `Zomato`)
   - [x] Store the raw text (`merchant_raw`) and the normalized name (`merchant`) on transactions
   - [x] Use the normalized name's key (`merchant_key`) for rules. Older rows get keys lazily; their text is not rewritten
-- [ ] **Tags** (planned in `PLAN.md` §3.6, not yet in schema)
-  - [ ] Migration: `tags` and `transaction_tags` tables
-  - [ ] Add/remove tags in add-expense and Review flows
-  - [ ] Filter transactions and dashboard by tag (e.g. `#goa-trip`)
+- [x] **Tags** (`PLAN.md` §3.6)
+  - [x] Migration 0009: `tags (id, user_id, name, created_at)` and `transaction_tags (transaction_id, tag_id)`
+  - [x] Add/remove tags as chips (with autocomplete) in add-expense and Review flows
+  - [x] Filter transactions by tag (e.g. `#goa-trip`), tags in the CSV export, "Top tags" spend on Home
+  - Decisions: tags are free-form and normalized (lowercase, spaces → `-`, letters/digits/`-`/`_`, max 32 chars, max 10 per transaction). Tags left on no transaction are deleted when tags are edited and never offered in autocomplete. The dashboard totals are not filtered by tag yet.
 
 ## P1 — More ways to get data in
 
