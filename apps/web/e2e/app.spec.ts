@@ -199,6 +199,64 @@ test.describe('ExpensePilot real Worker + D1 flows', () => {
     expect((await page.request.delete(`/merchant-rules/${learned.rule.id}`)).ok()).toBeTruthy();
   });
 
+  test('adds a new tag with the chip input, suggests it on the next add and filters Transactions by it', async ({ page }, testInfo) => {
+    // Tag names are per project (and per run) because every project shares one D1 database.
+    const project = testInfo.project.name;
+    const stamp = Date.now().toString(36);
+    const tag = `trip-${project}-${stamp}`;
+    await page.goto('/');
+    await waitForHome(page);
+
+    await openAdd(page);
+    await page.getByLabel('Amount').fill('333');
+    await page.getByLabel('Description').fill(`Tagged first ${tag}`);
+    // Expense defaults to Auto (from your rules); this test is about tags, so pick a category explicitly.
+    await page.getByLabel('Category', { exact: true }).selectOption('ci-food');
+    const tagInput = page.getByLabel('Tags', { exact: true });
+    await tagInput.fill(`#Trip ${project} ${stamp}`); // normalized to the tag name
+    await tagInput.press('Enter');
+    await expect(page.locator('.tag-input .tag-chip', { hasText: `#${tag}` })).toBeVisible();
+    const firstResponse = page.waitForResponse(r => r.url().endsWith('/transactions') && r.request().method() === 'POST' && r.ok());
+    await page.getByRole('button', { name: 'Save transaction' }).click();
+    expect(await (await firstResponse).json()).toMatchObject({ tags: [tag], category: { id: 'ci-food' }, reviewStatus: 'APPROVED' });
+    await expect(page.getByRole('heading', { name: 'Transactions' })).toBeVisible();
+
+    await openAdd(page);
+    await page.getByLabel('Amount').fill('334');
+    await page.getByLabel('Description').fill(`Tagged second ${tag}`);
+    await page.getByLabel('Category', { exact: true }).selectOption('ci-food');
+    await page.getByLabel('Tags', { exact: true }).fill(`trip-${project}`);
+    const suggestion = page.getByRole('button', { name: `Use tag ${tag}`, exact: true });
+    await expect(suggestion).toBeVisible();
+    await suggestion.click();
+    const secondResponse = page.waitForResponse(r => r.url().endsWith('/transactions') && r.request().method() === 'POST' && r.ok());
+    await page.getByRole('button', { name: 'Save transaction' }).click();
+    expect(await (await secondResponse).json()).toMatchObject({ tags: [tag], category: { id: 'ci-food' }, reviewStatus: 'APPROVED' });
+    await expect(page.getByRole('heading', { name: 'Transactions' })).toBeVisible();
+
+    await page.getByLabel('Filter by tag', { exact: true }).selectOption(tag);
+    const cards = page.locator('.transaction-card');
+    await expect(cards).toHaveCount(2);
+    await expect(cards.filter({ hasText: `Tagged first ${tag}` })).toHaveCount(1);
+    await expect(cards.filter({ hasText: `Tagged second ${tag}` })).toHaveCount(1);
+    await expect(page.getByRole('link', { name: /Export CSV/ })).toHaveAttribute('href', new RegExp(`export\\.csv\\?tag=${tag}$`));
+    await page.getByRole('button', { name: 'Clear tag filter' }).click();
+    await expect(cards.filter({ hasText: `Tagged first ${tag}` })).toHaveCount(1);
+    expect(await cards.count()).toBeGreaterThan(2);
+    // Tapping a tag chip on a row filters by it too.
+    await cards.filter({ hasText: `Tagged first ${tag}` }).getByRole('button', { name: `Filter by tag ${tag}`, exact: true }).click();
+    await expect(cards).toHaveCount(2);
+    await expect(page.getByLabel('Filter by tag', { exact: true })).toHaveValue(tag);
+
+    const csv = await (await page.request.get(`/transactions/export.csv?tag=${tag}`)).text();
+    expect(csv).toContain(`Tagged first ${tag}`);
+    expect(csv).toContain(`"#${tag}"`);
+    // Chips wrap instead of overflowing on a 360px phone.
+    await page.setViewportSize({ width: 360, height: 800 });
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    expect(overflow).toBeLessThanOrEqual(1);
+  });
+
   test('monthly spending limit survives a full reload', async ({ page }) => {
     await page.goto('/');
     await waitForHome(page);
