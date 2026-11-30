@@ -29,3 +29,6 @@ button.tag-chip{cursor:pointer}
 .top-tags li span{color:#76827d;font-size:10px}
 .top-tags li b{font-size:12px}
 .top-tags .tag-chip{justify-self:start}
+/* Review cards are grid items: without this, the horizontally scrolling category chips widen the card past the
+   screen (clipped by .app-shell), which also hid the end of the tag field on phones. */
+.review-list>.review-card{min-width:0}
