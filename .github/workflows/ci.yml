@@ -31,7 +31,7 @@ jobs:
         run: npm --workspace apps/web run test
 
       - name: Run Worker unit tests
-        run: npx --prefix apps/web vitest run --root . apps/worker/src/agent.test.ts apps/worker/src/agent-retention.test.ts apps/worker/src/merchant.test.ts apps/worker/src/merchant-rules.test.ts
+        run: npx --prefix apps/web vitest run --root . apps/worker/src/agent.test.ts apps/worker/src/agent-retention.test.ts apps/worker/src/merchant.test.ts apps/worker/src/merchant-rules.test.ts apps/worker/src/merchant-rules-undo.test.ts
 
       - name: Build frontend for same-origin Worker API
         run: npm run build:web
@@ -207,7 +207,7 @@ jobs:
             -d '{"phone":"+919988776655"}' \
             http://127.0.0.1:8787/friends/ci-friend-3 | grep -q '9988776655'
 
-      - name: Verify merchant rules learn, apply to others and pre-fill new transactions
+      - name: Verify merchant rules learn, apply to others (with undo) and pre-fill new transactions
         run: |
           COOKIE='Cookie: ep_session=ci-session'
           test "$(curl -s -o /tmp/rules-anon.json -w '%{http_code}' http://127.0.0.1:8787/merchant-rules)" = "401"
@@ -221,9 +221,24 @@ jobs:
           RULE_ID="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("/tmp/rule-learned.json","utf8")).rule.id)')"
           curl -fsS -H "$COOKIE" http://127.0.0.1:8787/merchant-rules | grep -q '"merchantKey":"zomato"'
           curl -fsS -H "$COOKIE" "http://127.0.0.1:8787/merchant-rules/$RULE_ID/apply" | grep -q '"count":1'
-          curl -fsS -X POST -H "$COOKIE" "http://127.0.0.1:8787/merchant-rules/$RULE_ID/apply" | grep -q '"updated":1'
+          curl -fsS -X POST -H "$COOKIE" "http://127.0.0.1:8787/merchant-rules/$RULE_ID/apply" > /tmp/rule-applied.json
+          grep -q '"updated":1' /tmp/rule-applied.json
+          APPLICATION_ID="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("/tmp/rule-applied.json","utf8")).applicationId)')"
           curl -fsS -H "$COOKIE" http://127.0.0.1:8787/transactions > /tmp/rule-transactions.json
           node -e 'const tx=JSON.parse(require("fs").readFileSync("/tmp/rule-transactions.json","utf8")).find(t=>t.id==="ci-rule-curl-b"); if(tx.category.id!=="ci-travel"||tx.subcategory.id!=="ci-cab"||tx.reviewStatus!=="APPROVED") process.exit(1)'
+          # Undo restores the previous category exactly (Food › Dining, no category source), once; then re-apply.
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:8787/merchant-rules/applications/$APPLICATION_ID/undo")" = "401"
+          curl -fsS -X POST -H "$COOKIE" "http://127.0.0.1:8787/merchant-rules/applications/$APPLICATION_ID/undo" | grep -q '"restored":1,"skipped":0,"alreadyUndone":false'
+          curl -fsS -H "$COOKIE" http://127.0.0.1:8787/transactions > /tmp/rule-undone.json
+          node -e 'const tx=JSON.parse(require("fs").readFileSync("/tmp/rule-undone.json","utf8")).find(t=>t.id==="ci-rule-curl-b"); if(tx.category.id!=="ci-food"||tx.subcategory.id!=="ci-dining"||tx.categorySource!==null||tx.reviewStatus!=="APPROVED") process.exit(1)'
+          curl -fsS -X POST -H "$COOKIE" "http://127.0.0.1:8787/merchant-rules/applications/$APPLICATION_ID/undo" | grep -q '"alreadyUndone":true'
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "$COOKIE" http://127.0.0.1:8787/merchant-rules/applications/not-a-real-id/undo)" = "404"
+          curl -fsS -X POST -H "$COOKIE" "http://127.0.0.1:8787/merchant-rules/$RULE_ID/apply" | grep -q '"updated":1'
+          # The Add form's Auto option: match preview, and autoCategory never saves an uncategorized expense.
+          curl -fsS -H "$COOKIE" 'http://127.0.0.1:8787/merchant-rules/match?text=POS%204242%20ZOMATO%20BANGALORE&type=EXPENSE' | grep -q '"merchantName":"Zomato","category":{"id":"ci-travel"'
+          test "$(curl -s -o /tmp/rule-auto-none.json -w '%{http_code}' -X POST -H "$COOKIE" -H 'Content-Type: application/json' \
+            -d '{"amount":12,"description":"CI no rule chai","type":"EXPENSE","autoCategory":true}' http://127.0.0.1:8787/transactions)" = "400"
+          grep -q 'NO_RULE_MATCH' /tmp/rule-auto-none.json
           # A new transaction from the merchant (raw card narration, no category) is pre-filled and waits in Review.
           curl -fsS -X POST -H "$COOKIE" -H 'Content-Type: application/json' \
             -d '{"amount":321,"description":"CI rule dinner","merchant":"POS 4242 ZOMATO BANGALORE","type":"EXPENSE","accountId":"ci-hdfc"}' \
