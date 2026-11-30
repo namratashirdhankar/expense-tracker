@@ -2,6 +2,7 @@ import app from './main';
 import { agentRequest, cleanupAgentData } from './agent';
 import { normalizeMerchant } from './merchant';
 import { cleanupRuleApplications, findRule, isMerchantRulesPath, learnFromCategoryChange, merchantRulesRequest } from './merchant-rules';
+import { isTagsPath, normalizeTag, parseTags, tagsByTransaction, tagsRequest, tagStatements, topTagSpend } from './tags';
 
 interface Env {
   DB: D1Database;
@@ -106,7 +107,14 @@ async function friendsForUser(env: Env, userId: string) {
   });
 }
 
-async function transactionsForUser(env: Env, userId: string, reviewStatus?: string) {
+async function transactionsForUser(env: Env, userId: string, reviewStatus?: string, tag?: string) {
+  // Optional filters: review status and one (already normalized) tag name.
+  const filterSql = `${reviewStatus ? 'AND t.review_status = ?' : ''}
+    ${tag !== undefined ? `AND EXISTS (
+      SELECT 1 FROM transaction_tags ftt JOIN tags fg ON fg.id = ftt.tag_id
+      WHERE ftt.transaction_id = t.id AND fg.user_id = t.user_id AND fg.name = ?
+    )` : ''}`;
+  const params: unknown[] = [userId, ...(reviewStatus ? [reviewStatus] : []), ...(tag !== undefined ? [tag] : [])];
   const txSql = `
     SELECT
       t.id, t.user_id, t.amount, t.currency, t.type, t.review_status,
@@ -124,13 +132,10 @@ async function transactionsForUser(env: Env, userId: string, reviewStatus?: stri
     LEFT JOIN accounts ta ON ta.id = t.transfer_account_id
     LEFT JOIN friends pf ON pf.id = t.paid_by_friend_id
     LEFT JOIN imported_messages im ON im.transaction_id = t.id
-    WHERE t.user_id = ? ${reviewStatus ? 'AND t.review_status = ?' : ''}
+    WHERE t.user_id = ? ${filterSql}
     ORDER BY t.occurred_at DESC, t.created_at DESC
   `;
-  const txStmt = env.DB.prepare(txSql);
-  const txRows = reviewStatus
-    ? (await txStmt.bind(userId, reviewStatus).all<Row>()).results
-    : (await txStmt.bind(userId).all<Row>()).results;
+  const txRows = (await env.DB.prepare(txSql).bind(...params).all<Row>()).results;
 
   const splitSql = `
     SELECT ts.id, ts.transaction_id, ts.label, ts.amount, ts.is_user,
@@ -138,13 +143,11 @@ async function transactionsForUser(env: Env, userId: string, reviewStatus?: stri
     FROM transaction_splits ts
     JOIN transactions t ON t.id = ts.transaction_id
     LEFT JOIN friends f ON f.id = ts.friend_id
-    WHERE t.user_id = ? ${reviewStatus ? 'AND t.review_status = ?' : ''}
+    WHERE t.user_id = ? ${filterSql}
     ORDER BY ts.id
   `;
-  const splitStmt = env.DB.prepare(splitSql);
-  const splitRows = reviewStatus
-    ? (await splitStmt.bind(userId, reviewStatus).all<Row>()).results
-    : (await splitStmt.bind(userId).all<Row>()).results;
+  const splitRows = (await env.DB.prepare(splitSql).bind(...params).all<Row>()).results;
+  const tagMap = await tagsByTransaction(env.DB, userId);
 
   const splitMap = new Map<string, any[]>();
   for (const row of splitRows) {
@@ -180,6 +183,7 @@ async function transactionsForUser(env: Env, userId: string, reviewStatus?: stri
     paidByFriendId: row.paid_by_friend_id || null,
     payer: row.paid_by_friend_id ? { id: row.paid_by_friend_id, name: row.payer_name } : null,
     splits: splitMap.get(row.id) || [],
+    tags: tagMap.get(row.id) || [],
     ...(row.import_confidence ? { importedMessage: { confidence: row.import_confidence, sender: row.import_sender, subject: row.import_subject } } : {}),
   }));
 }
@@ -214,6 +218,7 @@ async function dashboardForUser(env: Env, userId: string) {
   const pending = Number(summary?.pending || 0);
   const storedLimit = await getLimit(env, userId);
   const budget = storedLimit ?? 80000;
+  const topTags = await topTagSpend(env.DB, userId);
 
   return {
     income,
@@ -225,6 +230,7 @@ async function dashboardForUser(env: Env, userId: string) {
     pending,
     budget,
     budgetUsedPercent: budget > 0 ? Math.min(100, Math.round((expenses / budget) * 100)) : 0,
+    topTags,
   };
 }
 
@@ -286,7 +292,8 @@ export default {
       || /^\/friends\/[^/]+$/.test(path)
       || /^\/review\/[^/]+\/approve$/.test(path)
       || /^\/review\/[^/]+\/category$/.test(path)
-      || isMerchantRulesPath(path);
+      || isMerchantRulesPath(path)
+      || isTagsPath(path);
 
     if (!intercepted) return app.fetch(request, env);
 
@@ -295,6 +302,10 @@ export default {
       if (!userId) return json({ error: 'Authentication required' }, 401);
       if (path === '/agent/chat' || path === '/agent/confirm') return await agentRequest(request, env, userId);
       if (isMerchantRulesPath(path)) return await merchantRulesRequest(request, env.DB, userId);
+      if (isTagsPath(path)) return await tagsRequest(request, env.DB, userId);
+      // ?tag=goa-trip (or #Goa Trip) filters GET /transactions and the CSV export by one tag.
+      const tagParam = url.searchParams.get('tag');
+      const tagFilter = tagParam ? normalizeTag(tagParam) : undefined;
 
       if (request.method === 'GET' && path === '/bootstrap') {
         const [user, categories, accounts, friends, auth] = await Promise.all([
@@ -318,13 +329,13 @@ export default {
       }
 
       if (request.method === 'GET' && path === '/transactions') {
-        return json(await transactionsForUser(env, userId));
+        return json(await transactionsForUser(env, userId, undefined, tagFilter));
       }
 
       if (request.method === 'GET' && path === '/transactions/export.csv') {
-        const transactions = await transactionsForUser(env, userId);
+        const transactions = await transactionsForUser(env, userId, undefined, tagFilter);
         const rows = [
-          ['Date','Type','Status','Description','Merchant','Amount','Category','Subcategory','From account','To account','Paid by','Split details','Raw merchant'],
+          ['Date','Type','Status','Description','Merchant','Amount','Category','Subcategory','From account','To account','Paid by','Split details','Raw merchant','Tags'],
           ...transactions.map(tx => [
             tx.occurredAt,
             tx.type,
@@ -339,6 +350,7 @@ export default {
             tx.payer?.name || 'Me',
             tx.splits.map((split: any) => `${split.label}: ${split.amount}`).join(' | '),
             tx.merchantRaw || '',
+            tx.tags.map(tag => '#' + tag).join(' '),
           ]),
         ];
         const csv = rows.map(row => row.map(csvCell).join(',')).join('\r\n');
@@ -360,6 +372,8 @@ export default {
         if (!Number.isFinite(amount) || amount <= 0) return json({ error: 'Enter a valid amount.' }, 400);
         if (!description) return json({ error: 'Add a description.' }, 400);
         if (!['EXPENSE','INCOME','INVESTMENT','TRANSFER'].includes(requestedType)) return json({ error: 'Invalid transaction type.' }, 400);
+        const parsedTags = parseTags(body.tags);
+        if ('error' in parsedTags) return json({ error: parsedTags.error }, 400);
 
         let categoryId = body.categoryId ? String(body.categoryId) : null;
         let subcategoryId = body.subcategoryId ? String(body.subcategoryId) : null;
@@ -451,6 +465,7 @@ export default {
             VALUES (?, ?, ?, ?, ?, ?)
           `).bind(crypto.randomUUID(), id, split.friendId, split.label, split.amount, split.isUser ? 1 : 0));
         }
+        statements.push(...tagStatements(env.DB, userId, id, parsedTags.tags));
         await env.DB.batch(statements);
         const created = (await transactionsForUser(env, userId)).find(tx => tx.id === id);
         return json(created, 201);
