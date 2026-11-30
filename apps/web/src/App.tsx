@@ -39,6 +39,9 @@ type Transaction = {
 type ReviewItem = Transaction & { importedMessage?:{confidence?:string;sender?:string;subject?:string} };
 type LearnedRule = { id:string; merchantKey:string; merchantName:string; others:{count:number;pending:number;approved:number} };
 type RulePrompt = LearnedRule & { categoryId:string; subcategoryId:string|null };
+type RuleApplied = { applicationId:string; updated:number; merchantName:string };
+type RuleMatch = { ruleId:string; merchantName:string; category:{id:string;name:string;icon?:string|null}; subcategory:{id:string;name:string}|null };
+const UNDO_TOAST_MS = 10_000;
 type MerchantRule = { id:string; merchantKey:string; merchantName:string; category:{id:string;name:string;icon?:string}; subcategory?:{id:string;name:string}|null; updatedAt?:string };
 type AppTab = 'home'|'transactions'|'review'|'add'|'friends'|'categories'|'chat';
 type SyncResult = { imported?:number; duplicates?:number; alreadyImported?:number; unparsed?:number; ignoredNonBank?:number; checked?:number; candidateMessages?:number; error?:string };
@@ -88,6 +91,8 @@ function App() {
   const [savingLimit,setSavingLimit] = useState(false);
   const [rulePrompt,setRulePrompt] = useState<RulePrompt|null>(null);
   const [applyingRule,setApplyingRule] = useState(false);
+  const [undoToast,setUndoToast] = useState<RuleApplied|null>(null);
+  const [undoing,setUndoing] = useState(false);
   const autoSyncStarted = useRef(false);
   const tagQueues = useRef<Map<string,Promise<void>>>(new Map());
   const tagVersions = useRef<Record<string,number>>({});
@@ -150,14 +155,38 @@ function App() {
   const applyRuleToOthers = async (prompt:RulePrompt) => {
     setApplyingRule(true);
     try {
-      const result = await requestJson<{updated:number}>('/merchant-rules/' + encodeURIComponent(prompt.id) + '/apply', { method:'POST' });
+      const result = await requestJson<{updated:number;applicationId?:string|null}>('/merchant-rules/' + encodeURIComponent(prompt.id) + '/apply', { method:'POST' });
       setRulePrompt(null);
-      setStatus(`Updated ${result.updated} other ${prompt.merchantName} transaction${result.updated === 1 ? '' : 's'}.`);
+      // The Worker keeps the previous categories for a few minutes: offer Undo in a short-lived toast.
+      if (result.applicationId) { setStatus(''); setUndoToast({ applicationId:result.applicationId, updated:result.updated, merchantName:prompt.merchantName }); }
+      else setStatus(`Updated ${result.updated} other ${prompt.merchantName} transaction${result.updated === 1 ? '' : 's'}.`);
       void loadAll(false);
     } catch (cause) {
       setStatus(cause instanceof Error ? cause.message : 'Could not apply the rule.');
     } finally {
       setApplyingRule(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!undoToast) return;
+    const timer = window.setTimeout(() => setUndoToast(current => current === undoToast ? null : current), UNDO_TOAST_MS);
+    return () => window.clearTimeout(timer);
+  }, [undoToast]);
+
+  const undoApply = async (applied:RuleApplied) => {
+    setUndoing(true);
+    try {
+      const result = await requestJson<{restored:number;skipped:number}>('/merchant-rules/applications/' + encodeURIComponent(applied.applicationId) + '/undo', { method:'POST' });
+      setUndoToast(null);
+      const plural = (n:number) => `${n} transaction${n === 1 ? '' : 's'}`;
+      setStatus(`Undone. Restored ${plural(result.restored)}.${result.skipped ? ` ${plural(result.skipped)} changed since then ${result.skipped === 1 ? 'was' : 'were'} left as ${result.skipped === 1 ? 'it is' : 'they are'}.` : ''}`);
+      void loadAll(false);
+    } catch (cause) {
+      setUndoToast(null);
+      setStatus(cause instanceof Error ? cause.message : 'Could not undo.');
+    } finally {
+      setUndoing(false);
     }
   };
 
@@ -269,6 +298,7 @@ function App() {
     <header className="brandbar"><div className="brand-copy"><div className="brand">Expense<span>Pilot</span></div><div className="tagline">Small spends. Brighter tomorrows.</div></div><div className="header-actions"><button className="assistant-button" type="button" onClick={()=>setTab('chat')} aria-label="Open AI assistant" title="AI assistant">💬<span>Ask AI</span></button><button className="sync-button" type="button" onClick={()=>void syncEmail(false)} disabled={syncing} aria-label="Sync bank transactions from Gmail">{syncing?'↻ Syncing…':'↻ Sync'}</button><div className="avatar" title={boot.user.name}>{initial}</div></div></header>
     {(status || error) && <div className={'app-status '+(error?'error':'')} role="status"><span>{error || status}</span><button type="button" aria-label="Dismiss message" onClick={()=>{setStatus('');setError('')}}>×</button></div>}
     {rulePrompt && <RuleApplyPrompt prompt={rulePrompt} categories={boot.categories} applying={applyingRule} onYes={()=>void applyRuleToOthers(rulePrompt)} onNo={()=>{setRulePrompt(null);setStatus(`Rule saved. New ${rulePrompt.merchantName} transactions will be pre-filled.`);}}/>}
+    {undoToast && <UndoToast applied={undoToast} undoing={undoing} onUndo={()=>void undoApply(undoToast)}/>}
     <main className="screen">
       {tab==='home'&&<Home boot={boot} dashboard={dashboard} onReview={()=>setTab('review')} onAdd={()=>setTab('add')} onTransactions={()=>setTab('transactions')} onSaveLimit={saveLimit} savingLimit={savingLimit}/>} 
       {tab==='transactions'&&<Transactions items={transactions}/>} 
@@ -334,20 +364,41 @@ function Review({items,categories,pending,onApprove,onTag,approving,tagging}:{it
 
 function equalSplit(total:number, friendIds:string[]){const count=friendIds.length+1;if(count<=1)return {me:total,friends:{}};const base=Math.floor((total/count)*100)/100;const friends:Record<string,number>={};for(const id of friendIds)friends[id]=base;const me=Math.round((total-base*friendIds.length)*100)/100;return {me,friends};}
 
+function UndoToast({applied,undoing,onUndo}:{applied:RuleApplied;undoing:boolean;onUndo:()=>void}){
+  return <div className="undo-toast" role="status" aria-label="Rule applied">
+    <span>Updated {applied.updated} other {applied.merchantName} transaction{applied.updated===1?'':'s'}.</span>
+    <span aria-hidden="true">·</span>
+    <button type="button" onClick={onUndo} disabled={undoing}>{undoing?'Undoing…':'Undo'}</button>
+  </div>;
+}
+
+// "Auto (from your rules)" on the Add form: only for spending entries (Expense, split expense, Investment), where the
+// user's expense-kind merchant rules apply. Income keeps an explicit income category; transfers have no category.
+const AUTO_CATEGORY='__auto__';
+const autoAllowedFor=(type:string)=>type==='EXPENSE'||type==='INVESTMENT';
+function ruleHint(match:RuleMatch){return `✦ ${match.merchantName} rule → ${match.category.name}${match.subcategory?` / ${match.subcategory.name}`:''}`;}
+
 function AddTransaction({boot,onSaved}:{boot:Bootstrap;onSaved:(transaction:Transaction)=>void}){
   type TxType='EXPENSE'|'INCOME'|'TRANSFER'|'INVESTMENT';
-  const [type,setType]=useState<TxType>('EXPENSE'); const [amount,setAmount]=useState(''); const [description,setDescription]=useState(''); const [categoryId,setCategoryId]=useState(''); const [subcategoryId,setSubcategoryId]=useState(''); const [accountId,setAccountId]=useState(boot.accounts[0]?.id||''); const [transferAccountId,setTransferAccountId]=useState(boot.accounts[1]?.id||''); const [split,setSplit]=useState(false); const [selectedFriends,setSelectedFriends]=useState<string[]>([]); const [splitMode,setSplitMode]=useState<'equal'|'unequal'>('equal'); const [customAmounts,setCustomAmounts]=useState<Record<string,string>>({me:''}); const [paidBy,setPaidBy]=useState<'me'|string>('me'); const [saving,setSaving]=useState(false); const [error,setError]=useState('');
+  const [type,setType]=useState<TxType>('EXPENSE'); const [amount,setAmount]=useState(''); const [description,setDescription]=useState(''); const [categoryId,setCategoryId]=useState(AUTO_CATEGORY); const [subcategoryId,setSubcategoryId]=useState(''); const [accountId,setAccountId]=useState(boot.accounts[0]?.id||''); const [transferAccountId,setTransferAccountId]=useState(boot.accounts[1]?.id||''); const [split,setSplit]=useState(false); const [selectedFriends,setSelectedFriends]=useState<string[]>([]); const [splitMode,setSplitMode]=useState<'equal'|'unequal'>('equal'); const [customAmounts,setCustomAmounts]=useState<Record<string,string>>({me:''}); const [paidBy,setPaidBy]=useState<'me'|string>('me'); const [saving,setSaving]=useState(false); const [error,setError]=useState('');
   const relevantCategories=boot.categories.filter(c=>type==='INCOME'?c.kind==='income'||c.name==='Salary':c.kind!=='income'); const category=boot.categories.find(c=>c.id===categoryId);
-  useEffect(()=>{if(type==='TRANSFER'){setCategoryId('');setSubcategoryId('');setSplit(false);return;}if(!relevantCategories.some(c=>c.id===categoryId))setCategoryId(relevantCategories[0]?.id||'');},[type,boot.categories,categoryId,relevantCategories]);
+  const autoAllowed=autoAllowedFor(type); const auto=autoAllowed&&categoryId===AUTO_CATEGORY;
+  useEffect(()=>{if(type==='TRANSFER'){setCategoryId('');setSubcategoryId('');setSplit(false);return;}if(categoryId===AUTO_CATEGORY&&autoAllowed)return;if(!relevantCategories.some(c=>c.id===categoryId))setCategoryId(autoAllowed?AUTO_CATEGORY:relevantCategories[0]?.id||'');},[type,boot.categories,categoryId,relevantCategories,autoAllowed]);
+  // Which rule would categorize this entry: asked from the Worker so there is a single merchant normalizer.
+  const matchText=description.trim(); const [ruleMatch,setRuleMatch]=useState<{text:string;type:string;match:RuleMatch|null}|null>(null);
+  useEffect(()=>{if(!auto||!matchText){setRuleMatch(null);return;}let cancelled=false;const timer=window.setTimeout(()=>{requestJson<{match?:RuleMatch|null}>(`/merchant-rules/match?text=${encodeURIComponent(matchText)}&type=${type}`).then(result=>{if(!cancelled)setRuleMatch({text:matchText,type,match:result?.match||null});}).catch(()=>{if(!cancelled)setRuleMatch(null);});},250);return()=>{cancelled=true;window.clearTimeout(timer);};},[auto,matchText,type]);
+  const currentMatch=ruleMatch&&ruleMatch.text===matchText&&ruleMatch.type===type?ruleMatch:null;
+  const noRuleMessage='No rule matches this description yet. Pick a category.';
+  useEffect(()=>{if(currentMatch?.match||!auto)setError(current=>current===noRuleMessage?'':current);},[currentMatch,auto]);
   useEffect(()=>{setSubcategoryId(category?.subcategories[0]?.id||'');},[categoryId,category]);
   useEffect(()=>{if(type!=='EXPENSE'){setSplit(false);setSelectedFriends([]);setPaidBy('me');}},[type]);
   useEffect(()=>{if(paidBy!=='me'&&!selectedFriends.includes(paidBy))setPaidBy('me');},[selectedFriends,paidBy]);
   const total=Number(amount)||0; const equal=equalSplit(total,selectedFriends); const customTotal=(Number(customAmounts.me)||0)+selectedFriends.reduce((sum,id)=>sum+(Number(customAmounts[id])||0),0);
   const toggleFriend=(id:string)=>setSelectedFriends(current=>current.includes(id)?current.filter(item=>item!==id):[...current,id]);
-  const submit=async(e:FormEvent)=>{e.preventDefault();setError('');if(!Number(amount)||Number(amount)<=0){setError('Enter a valid amount.');return;}if(!description.trim()){setError('Add a description.');return;}if(type==='TRANSFER'&&(!accountId||!transferAccountId||accountId===transferAccountId)){setError('Choose two different accounts for the transfer.');return;}const payload:any={amount:Number(amount),description:description.trim(),categoryId:categoryId||null,subcategoryId:subcategoryId||null,accountId:accountId||null,transferAccountId:type==='TRANSFER'?transferAccountId:null,type};if(type==='EXPENSE'&&split){if(!selectedFriends.length){setError('Choose at least one friend to split with.');return;}if(splitMode==='unequal'&&Math.abs(customTotal-total)>0.01){setError(`Split amounts must add up to ${money(total)}.`);return;}payload.paidByFriendId=paidBy==='me'?null:paidBy;payload.split=[{label:'Me',amount:splitMode==='equal'?equal.me:Number(customAmounts.me)||0,isUser:true},...selectedFriends.map(id=>{const friend=boot.friends.find(f=>f.id===id)!;return {label:friend.name,amount:splitMode==='equal'?equal.friends[id]:Number(customAmounts[id])||0,friendId:id,isUser:false};})];if(paidBy!=='me')payload.accountId=null;}setSaving(true);try{const transaction=await requestJson<Transaction>('/transactions',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)});onSaved(transaction);setAmount('');setDescription('');setSelectedFriends([]);setSplit(false);setPaidBy('me');}catch(cause){setError(cause instanceof Error?cause.message:'Could not save this transaction.');}finally{setSaving(false);}};
+  const submit=async(e:FormEvent)=>{e.preventDefault();setError('');if(!Number(amount)||Number(amount)<=0){setError('Enter a valid amount.');return;}if(!description.trim()){setError('Add a description.');return;}if(type==='TRANSFER'&&(!accountId||!transferAccountId||accountId===transferAccountId)){setError('Choose two different accounts for the transfer.');return;}if(auto&&currentMatch&&!currentMatch.match){setError(noRuleMessage);return;}const payload:any={amount:Number(amount),description:description.trim(),categoryId:auto?null:categoryId||null,subcategoryId:auto?null:subcategoryId||null,accountId:accountId||null,transferAccountId:type==='TRANSFER'?transferAccountId:null,type};if(auto)payload.autoCategory=true;if(type==='EXPENSE'&&split){if(!selectedFriends.length){setError('Choose at least one friend to split with.');return;}if(splitMode==='unequal'&&Math.abs(customTotal-total)>0.01){setError(`Split amounts must add up to ${money(total)}.`);return;}payload.paidByFriendId=paidBy==='me'?null:paidBy;payload.split=[{label:'Me',amount:splitMode==='equal'?equal.me:Number(customAmounts.me)||0,isUser:true},...selectedFriends.map(id=>{const friend=boot.friends.find(f=>f.id===id)!;return {label:friend.name,amount:splitMode==='equal'?equal.friends[id]:Number(customAmounts[id])||0,friendId:id,isUser:false};})];if(paidBy!=='me')payload.accountId=null;}setSaving(true);try{const transaction=await requestJson<Transaction>('/transactions',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)});onSaved(transaction);setAmount('');setDescription('');setSelectedFriends([]);setSplit(false);setPaidBy('me');}catch(cause){setError(cause instanceof Error?cause.message:'Could not save this transaction.');}finally{setSaving(false);}};
   const title=type==='EXPENSE'?'Add expense':type==='INCOME'?'Add income':type==='TRANSFER'?'Add transfer':'Add investment';
   return <form className="stack" onSubmit={submit}><section className="page-intro compact"><div><div className="eyebrow">New transaction</div><h1>{title}</h1></div><span className="mini-illustration">🧾🌸</span></section><div className="type-tabs" role="tablist" aria-label="Transaction type">{([['EXPENSE','Expense'],['INCOME','Income'],['TRANSFER','Transfer'],['INVESTMENT','Investment']] as [TxType,string][]).map(([value,label])=><button key={value} role="tab" aria-selected={type===value} type="button" className={type===value?'active':''} onClick={()=>setType(value)}>{label}</button>)}</div>
-    <section className="form-card"><label>Amount<div className="money-input"><span>₹</span><input aria-label="Amount" value={amount} onChange={e=>setAmount(e.target.value)} inputMode="decimal" placeholder="0"/></div></label><label>Description<input aria-label="Description" value={description} onChange={e=>setDescription(e.target.value)} placeholder="e.g. Dinner at Toit"/></label>{type!=='TRANSFER'&&<div className="two-col"><label>Category<select aria-label="Category" value={categoryId} onChange={e=>setCategoryId(e.target.value)}>{relevantCategories.map(c=><option value={c.id} key={c.id}>{c.icon} {c.name}</option>)}</select></label><label>Subcategory<select aria-label="Subcategory" value={subcategoryId} onChange={e=>setSubcategoryId(e.target.value)}><option value="">None</option>{category?.subcategories.map(s=><option value={s.id} key={s.id}>{s.name}</option>)}</select></label></div>}{type==='TRANSFER'?<div className="two-col"><label>From account<select aria-label="From account" value={accountId} onChange={e=>setAccountId(e.target.value)}><option value="">Select account</option>{boot.accounts.map(a=><option value={a.id} key={a.id}>{a.name}{a.maskedId?' '+a.maskedId:''}</option>)}</select></label><label>To account<select aria-label="To account" value={transferAccountId} onChange={e=>setTransferAccountId(e.target.value)}><option value="">Select account</option>{boot.accounts.map(a=><option value={a.id} key={a.id}>{a.name}{a.maskedId?' '+a.maskedId:''}</option>)}</select></label></div>:<label>Payment account<select aria-label="Payment account" value={accountId} onChange={e=>setAccountId(e.target.value)} disabled={split&&paidBy!=='me'}><option value="">No account</option>{boot.accounts.map(a=><option value={a.id} key={a.id}>{a.name}{a.maskedId?' '+a.maskedId:''}</option>)}</select></label>}{error&&<div className="form-error" role="alert">{error}</div>}</section>
+    <section className="form-card"><label>Amount<div className="money-input"><span>₹</span><input aria-label="Amount" value={amount} onChange={e=>setAmount(e.target.value)} inputMode="decimal" placeholder="0"/></div></label><label>Description<input aria-label="Description" value={description} onChange={e=>setDescription(e.target.value)} placeholder="e.g. Dinner at Toit"/></label>{auto&&<p className={'auto-hint'+(currentMatch&&!currentMatch.match?' none':'')} aria-live="polite" data-testid="auto-category-hint">{!matchText?'Type the merchant in the description to use your rules.':!currentMatch?'Checking your rules…':currentMatch.match?<><b>{ruleHint(currentMatch.match)}</b><small>Saved to Review for a one-tap approval.</small></>:noRuleMessage}</p>}{type!=='TRANSFER'&&<div className="two-col"><label>Category<select aria-label="Category" value={categoryId} onChange={e=>{setCategoryId(e.target.value);setError('');}} aria-invalid={error===noRuleMessage||undefined}>{autoAllowed&&<option value={AUTO_CATEGORY}>✦ Auto (from your rules)</option>}{relevantCategories.map(c=><option value={c.id} key={c.id}>{c.icon} {c.name}</option>)}</select></label><label>Subcategory<select aria-label="Subcategory" value={auto?'':subcategoryId} onChange={e=>setSubcategoryId(e.target.value)} disabled={auto}>{auto?<option value="">From the rule</option>:<option value="">None</option>}{!auto&&category?.subcategories.map(s=><option value={s.id} key={s.id}>{s.name}</option>)}</select></label></div>}{type==='TRANSFER'?<div className="two-col"><label>From account<select aria-label="From account" value={accountId} onChange={e=>setAccountId(e.target.value)}><option value="">Select account</option>{boot.accounts.map(a=><option value={a.id} key={a.id}>{a.name}{a.maskedId?' '+a.maskedId:''}</option>)}</select></label><label>To account<select aria-label="To account" value={transferAccountId} onChange={e=>setTransferAccountId(e.target.value)}><option value="">Select account</option>{boot.accounts.map(a=><option value={a.id} key={a.id}>{a.name}{a.maskedId?' '+a.maskedId:''}</option>)}</select></label></div>:<label>Payment account<select aria-label="Payment account" value={accountId} onChange={e=>setAccountId(e.target.value)} disabled={split&&paidBy!=='me'}><option value="">No account</option>{boot.accounts.map(a=><option value={a.id} key={a.id}>{a.name}{a.maskedId?' '+a.maskedId:''}</option>)}</select></label>}{error&&<div className="form-error" role="alert">{error}</div>}</section>
     {type==='EXPENSE'&&boot.friends.length>0&&<section className="split-card"><div className="section-head"><div><small>Shared expense</small><h2>Split with friends</h2></div><label className="switch"><input aria-label="Split with friends" type="checkbox" checked={split} onChange={e=>setSplit(e.target.checked)}/><i/></label></div>{split&&<><div className="friend-picker"><b>Who is included?</b>{boot.friends.map(friend=><label key={friend.id} className={selectedFriends.includes(friend.id)?'selected':''}><input type="checkbox" aria-label={`Include ${friend.name}`} checked={selectedFriends.includes(friend.id)} onChange={()=>toggleFriend(friend.id)}/><span className="person-avatar">{friend.name[0]}</span><span>{friend.name}</span></label>)}</div>{selectedFriends.length>0&&<><div className="split-methods"><button type="button" className={splitMode==='equal'?'active':''} onClick={()=>setSplitMode('equal')}>Split equally</button><button type="button" className={splitMode==='unequal'?'active':''} onClick={()=>setSplitMode('unequal')}>Split unequally</button></div><label className="payer-select">Who paid?<select aria-label="Who paid" value={paidBy} onChange={e=>setPaidBy(e.target.value)}><option value="me">Me</option>{selectedFriends.map(id=>{const friend=boot.friends.find(f=>f.id===id)!;return <option key={id} value={id}>{friend.name}</option>;})}</select></label>{splitMode==='equal'?<div className="split-breakdown"><SplitPerson name="Me (You)" amount={equal.me} note={paidBy==='me'?'Your share · you paid':'Your share'}/>{selectedFriends.map(id=>{const friend=boot.friends.find(f=>f.id===id)!;return <SplitPerson key={id} name={friend.name} amount={equal.friends[id]} note={paidBy===id?'They paid':'Their share'}/>;})}</div>:<div className="unequal-grid"><label>Me<input aria-label="My split amount" inputMode="decimal" value={customAmounts.me||''} onChange={e=>setCustomAmounts(current=>({...current,me:e.target.value}))}/></label>{selectedFriends.map(id=>{const friend=boot.friends.find(f=>f.id===id)!;return <label key={id}>{friend.name}<input aria-label={`Split amount for ${friend.name}`} inputMode="decimal" value={customAmounts[id]||''} onChange={e=>setCustomAmounts(current=>({...current,[id]:e.target.value}))}/></label>;})}<div className={'split-total '+(Math.abs(customTotal-total)<=0.01?'ok':'bad')}><span>Split total</span><b>{money(customTotal)} / {money(total)}</b></div></div>}</>}</>}</section>}
     <div className="save-bar"><div><small>Total</small><b>{money(Number(amount)||0)}</b></div><button className="save-button" disabled={saving} type="submit">{saving?'Saving…':'Save transaction'}</button></div>
   </form>;

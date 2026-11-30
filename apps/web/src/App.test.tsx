@@ -1,6 +1,6 @@
 import '@testing-library/jest-dom/vitest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import App from './App';
 
 const jsonResponse = (body: unknown, status = 200) => Promise.resolve({
@@ -10,7 +10,7 @@ const jsonResponse = (body: unknown, status = 200) => Promise.resolve({
   text: () => Promise.resolve(JSON.stringify(body)),
 } as Response);
 
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 beforeEach(() => {
   const bootstrap:any = {
@@ -89,4 +89,43 @@ describe('merchant rules',()=>{
   it('"No" keeps the rule without touching other transactions',async()=>{withRuleRoutes([]);render(<App/>);await openTab('Review');const card=screen.getByText('Swiggy').closest('.review-card') as HTMLElement;fireEvent.click(within(card).getByRole('button',{name:/Travel/i}));const prompt=await screen.findByRole('dialog',{name:'Apply merchant rule'});fireEvent.click(within(prompt).getByRole('button',{name:'No'}));expect(screen.queryByRole('dialog',{name:'Apply merchant rule'})).not.toBeInTheDocument();expect(screen.getByText(/Rule saved/)).toBeInTheDocument();expect(fetch).not.toHaveBeenCalledWith(expect.stringContaining('/apply'),expect.anything());});
   it('lists rules under Categories and deletes one',async()=>{withRuleRoutes([{id:'r1',merchantKey:'zomato',merchantName:'Zomato',category:{id:'travel',name:'Travel',icon:'✈️'},subcategory:{id:'cab',name:'Cab'}},{id:'r2',merchantKey:'uber',merchantName:'Uber',category:{id:'travel',name:'Travel'},subcategory:null}]);render(<App/>);await openTab('Categories');const list=await screen.findByRole('region',{name:'Merchant rules'});expect(await within(list).findByText('Zomato')).toBeInTheDocument();expect(within(list).getByText(/Travel › Cab/)).toBeInTheDocument();fireEvent.click(within(list).getByRole('button',{name:'Delete rule for Zomato'}));await waitFor(()=>expect(within(list).queryByText('Zomato')).not.toBeInTheDocument());expect(within(list).getByText('Uber')).toBeInTheDocument();});
   it('marks review items pre-filled by a rule',async()=>{const base=(fetch as any).getMockImplementation();(fetch as any).mockImplementation(async(input:RequestInfo|URL,init?:RequestInit)=>{const url=String(input).split('?')[0];if(url.endsWith('/review')){const items=await (await base(input,init)).json();return jsonResponse(items.map((tx:any)=>tx.id==='t3'?{...tx,categorySource:'rule'}:tx));}return base(input,init);});render(<App/>);await openTab('Review');const card=(await screen.findByText('Swiggy')).closest('.review-card') as HTMLElement;expect(within(card).getByText(/From your rule/)).toBeInTheDocument();expect(within(card).getByRole('button',{name:'Approve'})).toBeEnabled();});
+});
+
+describe('Add form: Auto (from your rules)',()=>{
+  function withMatchRoute(){
+    const base=(fetch as any).getMockImplementation();
+    (fetch as any).mockImplementation(async(input:RequestInfo|URL,init?:RequestInit)=>{
+      const raw=String(input);
+      if(raw.includes('/merchant-rules/match')){const text=new URL(raw,'https://x').searchParams.get('text')||'';return jsonResponse(/zomato/i.test(text)?{merchantKey:'zomato',match:{ruleId:'r1',merchantName:'Zomato',category:{id:'food',name:'Food',icon:'🍔'},subcategory:{id:'dining',name:'Dining'}}}:{merchantKey:text.toLowerCase(),match:null});}
+      return base(input,init);
+    });
+  }
+  const posts=()=>(fetch as any).mock.calls.filter(([url,init]:[string,RequestInit])=>String(url).endsWith('/transactions')&&init?.method==='POST');
+  async function openAddForm(){render(<App/>);await screen.findByText(/Make your money/i);fireEvent.click(screen.getByRole('button',{name:'Add transaction'}));}
+
+  it('defaults to Auto and blocks saving when no rule matches',async()=>{withMatchRoute();await openAddForm();expect(screen.getByLabelText('Category')).toHaveValue('__auto__');expect(screen.getByRole('option',{name:'✦ Auto (from your rules)'})).toBeInTheDocument();fireEvent.change(screen.getByLabelText('Amount'),{target:{value:'50'}});fireEvent.change(screen.getByLabelText('Description'),{target:{value:'Chai'}});await waitFor(()=>expect(screen.getByTestId('auto-category-hint')).toHaveTextContent('No rule matches this description yet. Pick a category.'));fireEvent.click(screen.getByRole('button',{name:'Save transaction'}));expect(await screen.findByRole('alert')).toHaveTextContent('No rule matches this description yet. Pick a category.');expect(posts()).toHaveLength(0);
+    // Picking a category explicitly saves as before.
+    fireEvent.change(screen.getByLabelText('Category'),{target:{value:'travel'}});expect(screen.queryByRole('alert')).not.toBeInTheDocument();expect(screen.queryByTestId('auto-category-hint')).not.toBeInTheDocument();fireEvent.click(screen.getByRole('button',{name:'Save transaction'}));await waitFor(()=>expect(posts()).toHaveLength(1));const body=JSON.parse(posts()[0][1].body);expect(body).toMatchObject({categoryId:'travel',subcategoryId:'cab',description:'Chai'});expect(body.autoCategory).toBeUndefined();});
+
+  it('shows which rule applies and saves with Auto',async()=>{withMatchRoute();await openAddForm();fireEvent.change(screen.getByLabelText('Amount'),{target:{value:'300'}});fireEvent.change(screen.getByLabelText('Description'),{target:{value:'Zomato order'}});expect(await screen.findByText('✦ Zomato rule → Food / Dining')).toBeInTheDocument();expect(screen.getByLabelText('Subcategory')).toBeDisabled();expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/merchant-rules/match?text=Zomato%20order&type=EXPENSE'),expect.anything());fireEvent.click(screen.getByRole('button',{name:'Save transaction'}));await waitFor(()=>expect(posts()).toHaveLength(1));expect(JSON.parse(posts()[0][1].body)).toMatchObject({autoCategory:true,categoryId:null,subcategoryId:null,description:'Zomato order',type:'EXPENSE'});});
+
+  it('offers Auto only where expense rules apply',async()=>{withMatchRoute();await openAddForm();fireEvent.click(screen.getByRole('tab',{name:'Income'}));await waitFor(()=>expect(screen.getByLabelText('Category')).toHaveValue('salary'));expect(screen.queryByRole('option',{name:'✦ Auto (from your rules)'})).not.toBeInTheDocument();fireEvent.click(screen.getByRole('tab',{name:'Transfer'}));expect(screen.queryByLabelText('Category')).not.toBeInTheDocument();fireEvent.click(screen.getByRole('tab',{name:'Investment'}));await waitFor(()=>expect(screen.getByLabelText('Category')).toHaveValue('__auto__'));});
+});
+
+describe('undo "apply to others"',()=>{
+  function withUndoRoutes(){
+    const base=(fetch as any).getMockImplementation();
+    (fetch as any).mockImplementation(async(input:RequestInfo|URL,init?:RequestInit)=>{
+      const url=String(input).split('?')[0]; const method=String(init?.method||'GET').toUpperCase();
+      if(url.endsWith('/review/t3/category')&&method==='PATCH'){await base(input,init);return jsonResponse({ok:true,rule:{id:'r1',merchantKey:'swiggy',merchantName:'Swiggy',others:{count:2,pending:1,approved:1}}});}
+      if(url.endsWith('/merchant-rules/r1/apply')&&method==='POST')return jsonResponse({ok:true,updated:2,applicationId:'app1'});
+      if(url.endsWith('/merchant-rules/applications/app1/undo')&&method==='POST')return jsonResponse({ok:true,restored:1,skipped:1,alreadyUndone:false});
+      return base(input,init);
+    });
+  }
+  async function applyToOthers(){render(<App/>);await openTab('Review');const card=screen.getByText('Swiggy').closest('.review-card') as HTMLElement;fireEvent.click(within(card).getByRole('button',{name:/Travel/i}));const prompt=await screen.findByRole('dialog',{name:'Apply merchant rule'});fireEvent.click(within(prompt).getByRole('button',{name:'Yes, apply'}));return screen.findByRole('status',{name:'Rule applied'});}
+
+  it('shows an Undo toast and restores the other transactions',async()=>{withUndoRoutes();const toast=await applyToOthers();expect(toast).toHaveTextContent('Updated 2 other Swiggy transactions.');fireEvent.click(within(toast).getByRole('button',{name:'Undo'}));await waitFor(()=>expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/merchant-rules/applications/app1/undo'),expect.objectContaining({method:'POST'})));expect(await screen.findByText('Undone. Restored 1 transaction. 1 transaction changed since then was left as it is.')).toBeInTheDocument();expect(screen.queryByRole('status',{name:'Rule applied'})).not.toBeInTheDocument();});
+
+  it('hides the Undo toast after 10 seconds',async()=>{withUndoRoutes();vi.useFakeTimers({shouldAdvanceTime:true});await applyToOthers();act(()=>{vi.advanceTimersByTime(9_000);});expect(screen.getByRole('status',{name:'Rule applied'})).toBeInTheDocument();act(()=>{vi.advanceTimersByTime(1_100);});expect(screen.queryByRole('status',{name:'Rule applied'})).not.toBeInTheDocument();expect(fetch).not.toHaveBeenCalledWith(expect.stringContaining('/undo'),expect.anything());});
 });

@@ -27,6 +27,8 @@ Prioritized backlog based on a product comparison with Fold Money. Priority: **P
   - [x] When a user recategorizes a transaction in Review, upsert a rule for that merchant
   - [x] Apply rules on Gmail import and on manual entry without a category (an explicit category wins)
   - [x] Rules list with delete under Categories (edit = delete and recategorize again)
+  - [x] Add form "Auto (from your rules)" category (default for Expense and Investment): shows which rule applies as you type (`GET /merchant-rules/match`); with no matching rule, saving is blocked until a category is picked. Income keeps an explicit income category; transfers have none
+  - [x] Undo for "Apply to others": a 10-second "Updated N … · Undo" toast; the Worker keeps previous categories (migration 0010, `merchant_rule_applications`) for 10 minutes, restores only rows not changed since, and the daily cron deletes records after a day
   - Decisions: a rule only pre-fills the category (marked "From your rule"); the transaction still waits in Review as PENDING, never auto-approved. After a recategorization the app asks "Apply to N other <Merchant> transactions?": Yes updates the category of both pending and approved ones (the count shows the split) without changing their review status; No only keeps the rule. Approving with the category already there does not create a rule.
 - [x] **Merchant name normalization**
   - [x] Strip UPI/card/NEFT prefixes, reference numbers and bank codes (e.g. `UPI/DR/4123/ZOMATO/YESB` → `Zomato`)

@@ -17,3 +17,12 @@
 .merchant-rule-list b{display:block;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .merchant-rule-list small{display:block;color:#76827d;font-size:10px;margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .merchant-rule-list button{border:2px solid #203c34;border-radius:10px;background:#ffcad8;color:#203c34;padding:6px 9px;font-size:10px;font-weight:800;cursor:pointer}
+/* Add form "Auto (from your rules)" hint and the "Apply to others" Undo toast. */
+.auto-hint{margin:-6px 0 13px;background:#f1ebff;border:1.5px solid #203c34;border-radius:12px;padding:8px 10px;font-size:11px;color:#4e3a78;line-height:1.4;overflow-wrap:anywhere}
+.auto-hint b{display:block;font-size:12px}
+.auto-hint small{display:block;color:#66736d;font-size:10px;margin-top:2px}
+.auto-hint.none{background:#fff3c4;color:#6b4d00}
+.undo-toast{position:fixed;z-index:40;left:50%;transform:translateX(-50%);bottom:calc(100px + env(safe-area-inset-bottom));width:max-content;max-width:min(calc(100% - 32px),488px);display:flex;align-items:center;gap:8px;background:#173f35;color:#fff;border:2px solid #203c34;border-radius:14px;padding:9px 10px 9px 13px;font-size:12px;font-weight:700;box-shadow:3px 3px 0 #ffd84c}
+.undo-toast span:first-child{min-width:0;overflow-wrap:anywhere}
+.undo-toast button{flex:0 0 auto;border:2px solid #203c34;border-radius:10px;background:#ffd84c;color:#203c34;padding:6px 11px;font-size:12px;font-weight:900;cursor:pointer}
+.undo-toast button:disabled{opacity:.6;cursor:wait}
