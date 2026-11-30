@@ -69,7 +69,7 @@ describe('merchant rules (real migrations, foreign keys on)', () => {
     sqlite.prepare("UPDATE transactions SET category_id = 'travel', subcategory_id = 'cab' WHERE id = 'a'").run();
     expect(await previewOthers(db, 'u1', learned!.id)).toEqual({ count: 3, pending: 2, approved: 1 });
 
-    expect(await applyRuleToOthers(db, 'u1', learned!.id)).toEqual({ updated: 3 });
+    expect(await applyRuleToOthers(db, 'u1', learned!.id)).toEqual({ updated: 3, applicationId: expect.any(String) });
     for (const id of ['b', 'c', 'h']) expect(row(id)).toMatchObject({ category_id: 'travel', subcategory_id: 'cab', category_source: 'rule' });
     expect(row('b').review_status).toBe('PENDING'); // never auto-approved
     expect(row('c').review_status).toBe('APPROVED');
@@ -138,7 +138,7 @@ describe('merchant rules through the Worker routes', () => {
     expect(row('a').category_source).toBe('user');
 
     expect(await (await call('GET', `/merchant-rules/${patched.rule.id}/apply`)).json()).toEqual({ count: 1, pending: 0, approved: 1 });
-    expect(await (await call('POST', `/merchant-rules/${patched.rule.id}/apply`)).json()).toEqual({ ok: true, updated: 1 });
+    expect(await (await call('POST', `/merchant-rules/${patched.rule.id}/apply`)).json()).toEqual({ ok: true, updated: 1, applicationId: expect.any(String) });
     expect(row('b')).toMatchObject({ category_id: 'travel', subcategory_id: 'cab', review_status: 'APPROVED' });
 
     const created: any = await (await call('POST', '/transactions', { amount: 300, description: 'Dinner', merchant: 'POS 4242 ZOMATO BANGALORE', type: 'EXPENSE' })).json();

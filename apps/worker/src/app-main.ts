@@ -1,7 +1,7 @@
 import app from './main';
 import { agentRequest, cleanupAgentData } from './agent';
 import { normalizeMerchant } from './merchant';
-import { findRule, isMerchantRulesPath, learnFromCategoryChange, merchantRulesRequest } from './merchant-rules';
+import { cleanupRuleApplications, findRule, isMerchantRulesPath, learnFromCategoryChange, merchantRulesRequest } from './merchant-rules';
 
 interface Env {
   DB: D1Database;
@@ -260,10 +260,15 @@ function csvCell(value: unknown) {
 }
 
 export default {
-  // Daily Cron Trigger (wrangler.jsonc "triggers.crons"): enforce assistant data retention.
+  // Daily Cron Trigger (wrangler.jsonc "triggers.crons"): enforce assistant data retention and drop
+  // merchant-rule undo records (undo is only offered for minutes after "Apply to others").
   async scheduled(_controller: unknown, env: Env): Promise<void> {
-    const result = await cleanupAgentData(env.DB);
-    console.log('Agent retention cleanup', JSON.stringify(result));
+    // Independent jobs: one failing must not skip the other (the failure still surfaces in the cron log).
+    const [agent, rules] = await Promise.allSettled([cleanupAgentData(env.DB), cleanupRuleApplications(env.DB)]);
+    if (agent.status === 'fulfilled') console.log('Agent retention cleanup', JSON.stringify(agent.value));
+    if (rules.status === 'fulfilled') console.log('Merchant rule undo cleanup', JSON.stringify(rules.value));
+    const failed = [agent, rules].find((r): r is PromiseRejectedResult => r.status === 'rejected');
+    if (failed) throw failed.reason;
   },
 
   async fetch(request: Request, env: Env): Promise<Response> {
@@ -370,6 +375,10 @@ export default {
         // transaction goes to the Review Inbox for a one-tap approval instead of being approved silently.
         const rule = categoryId ? null : await findRule(env.DB, userId, merchant.key, requestedType);
         if (rule) { categoryId = rule.categoryId; subcategoryId = rule.subcategoryId; }
+        // The Add form's "Auto (from your rules)" sends autoCategory: never create an uncategorized expense that way.
+        if (body.autoCategory === true && !categoryId && requestedType !== 'TRANSFER') {
+          return json({ error: 'No merchant rule matches this description. Pick a category.', code: 'NO_RULE_MATCH' }, 400);
+        }
 
         const accountId = body.accountId ? String(body.accountId) : null;
         if (accountId && !await accountOwnedByUser(env, userId, accountId)) return json({ error: 'Payment account not found.' }, 400);
