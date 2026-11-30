@@ -30,6 +30,9 @@ jobs:
       - name: Run frontend interaction tests
         run: npm --workspace apps/web run test
 
+      - name: Run Worker agent unit tests
+        run: npx --prefix apps/web vitest run --root . apps/worker/src/agent.test.ts apps/worker/src/agent-retention.test.ts
+
       - name: Build frontend for same-origin Worker API
         run: npm run build:web
         env:
@@ -252,8 +255,10 @@ jobs:
         env:
           VITE_API_URL: "."
 
-      - name: Deploy Worker and static assets
-        run: npm --workspace apps/worker run deploy
-
+      # Migrate first: new Worker code (and its cron) expects the new tables. Migrations are additive for the
+      # currently deployed Worker, so applying them before the deploy is safe.
       - name: Apply D1 migrations
         run: npm --workspace apps/worker run db:migrate:remote
+
+      - name: Deploy Worker and static assets
+        run: npm --workspace apps/worker run deploy

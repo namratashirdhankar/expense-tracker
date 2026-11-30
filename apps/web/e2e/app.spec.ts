@@ -205,4 +205,46 @@ test.describe('ExpensePilot real Worker + D1 flows', () => {
     await expect(page.getByRole('status')).toContainText(/Gmail is not connected|Google/i);
     await waitForHome(page);
   });
+
+  test('bottom nav fits on one row on a 360px phone and the assistant opens from the header', async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 800 });
+    await page.goto('/');
+    await waitForHome(page);
+    const nav = page.getByRole('navigation', { name: 'Main navigation' });
+    const tops = await nav.locator(':scope > button').evaluateAll(buttons => buttons.map(b => Math.round(b.getBoundingClientRect().top + b.getBoundingClientRect().height / 2)));
+    expect(tops).toHaveLength(6);
+    expect(Math.max(...tops) - Math.min(...tops)).toBeLessThanOrEqual(20);
+    for (const name of ['Home', 'Transactions', 'Review', 'Friends', 'Categories']) await expect(nav.getByRole('button', { name, exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Open AI assistant' }).click();
+    await expect(page.getByRole('heading', { name: /Tell me what/i })).toBeVisible();
+    await page.getByRole('button', { name: 'Back to dashboard' }).click();
+    await waitForHome(page);
+  });
+
+  // CI has no OPENAI_API_KEY, so the Worker must answer before calling OpenAI. Never calls the real model.
+  test('assistant shows a friendly error when OpenAI is not configured', async ({ page }) => {
+    await page.goto('/');
+    await waitForHome(page);
+    await page.getByRole('button', { name: 'Open AI assistant' }).click();
+    await page.getByLabel('Message the expense assistant').fill('Lunch 250');
+    const chatResponse = page.waitForResponse(r => r.url().endsWith('/agent/chat') && r.request().method() === 'POST');
+    await page.getByRole('button', { name: 'Send message' }).click();
+    expect((await chatResponse).status()).toBe(503);
+    await expect(page.getByText(/The AI agent is not configured/)).toBeVisible();
+    await expect(page.getByLabel('Message the expense assistant')).toBeEnabled();
+  });
+
+  test('assistant API requires a session and a same-origin request', async ({ playwright, baseURL }) => {
+    const anonymous = await playwright.request.newContext({ baseURL });
+    const unauthenticated = await anonymous.post('/agent/chat', { data: { message: 'Lunch 250' }, headers: { origin: new URL(baseURL!).origin } });
+    expect(unauthenticated.status()).toBe(401);
+    expect((await unauthenticated.json()).error).toBe('Authentication required');
+    await anonymous.dispose();
+    const signedIn = await playwright.request.newContext({ baseURL, extraHTTPHeaders: { cookie: 'ep_session=ci-session' } });
+    const crossOrigin = await signedIn.post('/agent/chat', { data: { message: 'Lunch 250' }, headers: { origin: 'https://evil.example' } });
+    expect(crossOrigin.status()).toBe(403);
+    const confirmForeign = await signedIn.post('/agent/confirm', { data: { draftId: 'does-not-exist' }, headers: { origin: new URL(baseURL!).origin } });
+    expect(confirmForeign.status()).toBe(404);
+    await signedIn.dispose();
+  });
 });
