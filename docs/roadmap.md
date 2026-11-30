@@ -8,7 +8,7 @@ Prioritized backlog based on a product comparison with Fold Money. Priority: **P
    - [x] Make the "Add transaction" selector unambiguous (`apps/web/e2e/app.spec.ts:44`) (PR #3)
    - [x] Fix the split test timeout (`apps/web/e2e/app.spec.ts:86`): hidden switch input + save-bar overlap (PR #3)
    - [x] Give each Playwright project its own data so projects don't share state (PR #3)
-   - [x] Run `apps/worker/src/agent.test.ts` in CI (AI assistant PR, `feat/ai-assistant`)
+   - [x] Run `apps/worker/src/agent.test.ts` in CI (AI assistant PR, `feat/ai-assistant`; the step is now "Run Worker unit tests")
 2. [ ] **Verify the live site** after the deploy: `/health`, Google sign-in, dashboard, add expense, Review.
 3. [ ] **Ship the AI assistant.** (branch `feat/ai-assistant`, see `docs/expense-agent.md`)
    - [x] Review and fix the agent code (confirm idempotency, origin/auth checks, model output validation)
@@ -17,20 +17,21 @@ Prioritized backlog based on a product comparison with Fold Money. Priority: **P
    - [x] Unit tests in CI and e2e tests that need no OpenAI key
    - [ ] Set `OPENAI_API_KEY` with `npx wrangler secret put OPENAI_API_KEY`
    - [ ] Merge the PR so the deploy job applies migrations 0006/0007 and deploys the Worker and cron
-4. [ ] **Merchant rules** (see P0 below)
-5. [ ] **Merchant name normalization and tags** (see P0 below)
+4. [x] **Merchant rules** (branch `feat/merchant-rules`, see P0 below)
+5. [ ] **Merchant name normalization and tags** (normalization done on `feat/merchant-rules`; tags still to do)
 
 ## P0 — Smarter categorization (no new integrations needed)
 
-- [ ] **Merchant rules / learning from corrections**
-  - [ ] Migration: `merchant_rules (id, user_id, merchant_key, category_id, subcategory_id, created_at, updated_at)`
-  - [ ] When a user recategorizes a transaction in Review, upsert a rule for that merchant
-  - [ ] Apply rules automatically on Gmail import and manual entry
-  - [ ] Settings screen to view/edit/delete rules
-- [ ] **Merchant name normalization**
-  - [ ] Strip UPI/card/NEFT prefixes, reference numbers and bank codes (e.g. `UPI/DR/4123/ZOMATO/YESB` → `Zomato`)
-  - [ ] Store both `raw_description` and `merchant_name` on transactions
-  - [ ] Use normalized name as the `merchant_key` for rules
+- [x] **Merchant rules / learning from corrections**
+  - [x] Migration 0008: `merchant_rules (id, user_id, merchant_key, merchant_name, category_id, subcategory_id, created_at, updated_at)`
+  - [x] When a user recategorizes a transaction in Review, upsert a rule for that merchant
+  - [x] Apply rules on Gmail import and on manual entry without a category (an explicit category wins)
+  - [x] Rules list with delete under Categories (edit = delete and recategorize again)
+  - Decisions: a rule only pre-fills the category (marked "From your rule"); the transaction still waits in Review as PENDING, never auto-approved. After a recategorization the app asks "Apply to N other <Merchant> transactions?": Yes updates the category of both pending and approved ones (the count shows the split) without changing their review status; No only keeps the rule. Approving with the category already there does not create a rule.
+- [x] **Merchant name normalization**
+  - [x] Strip UPI/card/NEFT prefixes, reference numbers and bank codes (e.g. `UPI/DR/4123/ZOMATO/YESB` → `Zomato`)
+  - [x] Store the raw text (`merchant_raw`) and the normalized name (`merchant`) on transactions
+  - [x] Use the normalized name's key (`merchant_key`) for rules. Older rows get keys lazily; their text is not rewritten
 - [ ] **Tags** (planned in `PLAN.md` §3.6, not yet in schema)
   - [ ] Migration: `tags` and `transaction_tags` tables
   - [ ] Add/remove tags in add-expense and Review flows
