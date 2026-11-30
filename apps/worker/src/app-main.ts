@@ -1,5 +1,5 @@
 import app from './main';
-import { agentRequest } from './agent';
+import { agentRequest, cleanupAgentData } from './agent';
 
 interface Env {
   DB: D1Database;
@@ -256,6 +256,12 @@ function csvCell(value: unknown) {
 }
 
 export default {
+  // Daily Cron Trigger (wrangler.jsonc "triggers.crons"): enforce assistant data retention.
+  async scheduled(_controller: unknown, env: Env): Promise<void> {
+    const result = await cleanupAgentData(env.DB);
+    console.log('Agent retention cleanup', JSON.stringify(result));
+  },
+
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     const path = url.pathname;

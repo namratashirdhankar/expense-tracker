@@ -1,6 +1,9 @@
 interface AgentEnv { DB: D1Database; OPENAI_API_KEY?: string; OPENAI_MODEL?: string }
 type Row = Record<string, any>;
 const DRAFT_TTL_MS = 30 * 60 * 1000;
+const DAY_MS = 86400000;
+export const DRAFT_RETENTION_DAYS = 1;
+export const AUDIT_RETENTION_DAYS = 90;
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
 
 // The model only proposes intent and fields. It never receives database access or executes actions.
@@ -78,3 +81,15 @@ export async function agentRequest(request: Request, env: AgentEnv, userId: stri
   return json({ text: typeof result.question === 'string' && result.question.length <= 300 ? result.question : 'Please describe an expense or ask for spending over a date range.' });
 }
 
+// Retention job, run from the Worker's scheduled (Cron Trigger) handler. Timestamps are ISO-8601 UTC strings,
+// so string comparison is chronological. agent_audit.draft_id has no foreign key (migration 0007), so drafts can be
+// deleted independently of the audit rows that mention them.
+export async function cleanupAgentData(db: D1Database, now = new Date()) {
+  const draftCutoff = new Date(now.getTime() - DRAFT_RETENTION_DAYS * DAY_MS).toISOString();
+  const auditCutoff = new Date(now.getTime() - AUDIT_RETENTION_DAYS * DAY_MS).toISOString();
+  const [audit, drafts] = await db.batch([
+    db.prepare('DELETE FROM agent_audit WHERE created_at < ?').bind(auditCutoff),
+    db.prepare('DELETE FROM agent_drafts WHERE created_at < ?').bind(draftCutoff),
+  ]);
+  return { auditDeleted: audit?.meta?.changes ?? 0, draftsDeleted: drafts?.meta?.changes ?? 0 };
+}
