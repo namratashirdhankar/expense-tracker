@@ -87,7 +87,7 @@ test.describe('ExpensePilot real Worker + D1 flows', () => {
     await categorySaved;
     const subcategorySaved = page.waitForResponse(r => r.url().includes(`/review/ci-rule-a-${project}/category`) && r.request().method() === 'PATCH' && r.ok());
     await card.getByLabel(`Subcategory for ${merchant}`, { exact: true }).selectOption('ci-cab');
-    await subcategorySaved;
+    const ruleId = (await (await subcategorySaved).json()).rule.id;
 
     const prompt = page.getByRole('dialog', { name: 'Apply merchant rule' });
     await expect(prompt).toContainText(`Apply to 2 other ${merchant} transactions?`);
@@ -97,6 +97,26 @@ test.describe('ExpensePilot real Worker + D1 flows', () => {
     await prompt.getByRole('button', { name: 'Yes, apply' }).click();
     expect((await (await applied).json()).updated).toBe(2);
     await expect(prompt).toHaveCount(0);
+
+    // Undo puts the other two back exactly as they were (seeded Food › Dining, statuses untouched).
+    const toast = page.getByRole('status', { name: 'Rule applied' });
+    await expect(toast).toContainText(`Updated 2 other ${merchant} transactions.`);
+    const undone = page.waitForResponse(r => /\/merchant-rules\/applications\/[^/]+\/undo$/.test(new URL(r.url()).pathname) && r.request().method() === 'POST' && r.ok());
+    await toast.getByRole('button', { name: 'Undo' }).click();
+    expect(await (await undone).json()).toMatchObject({ ok: true, restored: 2, skipped: 0 });
+    await expect(toast).toHaveCount(0);
+    await expect(page.getByRole('status')).toContainText('Undone. Restored 2 transactions.');
+    const restored = await (await page.request.get('/transactions')).json();
+    for (const [id, status] of [[`ci-rule-b-${project}`, 'PENDING'], [`ci-rule-c-${project}`, 'APPROVED']]) {
+      const tx = restored.find((t: any) => t.id === id);
+      expect(tx.category?.id).toBe('ci-food');
+      expect(tx.subcategory?.id).toBe('ci-dining');
+      expect(tx.categorySource ?? null).toBeNull();
+      expect(tx.reviewStatus).toBe(status);
+    }
+    // Re-apply for the rest of the test.
+    const reapplied = await page.request.post(`/merchant-rules/${ruleId}/apply`);
+    expect((await reapplied.json()).updated).toBe(2);
     const transactions = await (await page.request.get('/transactions')).json();
     for (const [id, status] of [[`ci-rule-b-${project}`, 'PENDING'], [`ci-rule-c-${project}`, 'APPROVED']]) {
       const tx = transactions.find((t: any) => t.id === id);
@@ -135,6 +155,50 @@ test.describe('ExpensePilot real Worker + D1 flows', () => {
     expect(remaining.some((rule: any) => rule.merchantName === merchant)).toBe(false);
   });
 
+  test('Add form "Auto (from your rules)" pre-fills from a rule and blocks saving without one', async ({ page }, testInfo) => {
+    const project = testInfo.project.name;
+    const merchant = `Autoshop ${project}`;
+    // Learn a rule for this project's merchant: Travel › Cab.
+    const seed = await (await page.request.post('/transactions', { data: { amount: 77, description: merchant, type: 'EXPENSE', categoryId: 'ci-food', accountId: 'ci-hdfc' } })).json();
+    const learned = await (await page.request.patch(`/review/${seed.id}/category`, { data: { categoryId: 'ci-travel', subcategoryId: 'ci-cab' } })).json();
+    expect(learned.rule.id).toBeTruthy();
+
+    await page.setViewportSize({ width: 360, height: 800 });
+    await page.goto('/');
+    await waitForHome(page);
+    await openAdd(page);
+    await expect(page.getByLabel('Category', { exact: true })).toHaveValue('__auto__');
+    await page.getByLabel('Amount').fill('78');
+    await page.getByLabel('Description').fill(merchant);
+    const hint = page.getByTestId('auto-category-hint');
+    await expect(hint).toContainText('rule → Travel / Cab');
+    const saved = page.waitForResponse(r => r.url().endsWith('/transactions') && r.request().method() === 'POST');
+    await page.getByRole('button', { name: 'Save transaction' }).click();
+    const created = await (await saved).json();
+    expect(created).toMatchObject({ reviewStatus: 'PENDING', categorySource: 'rule', category: { id: 'ci-travel' }, subcategory: { id: 'ci-cab' } });
+    await expect(page.getByRole('heading', { name: 'Transactions' })).toBeVisible();
+
+    // No rule for this text: Auto refuses to save and asks for a category; nothing is created.
+    await openAdd(page);
+    const unknown = `Nomatch ${project} ${Date.now()}`;
+    await page.getByLabel('Amount').fill('79');
+    await page.getByLabel('Description').fill(unknown);
+    await expect(page.getByTestId('auto-category-hint')).toContainText('No rule matches this description yet. Pick a category.');
+    let posted = false;
+    page.on('request', r => { if (r.url().endsWith('/transactions') && r.method() === 'POST') posted = true; });
+    await page.getByRole('button', { name: 'Save transaction' }).click();
+    await expect(page.getByRole('alert')).toContainText('Pick a category');
+    expect(posted).toBe(false);
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    expect(overflow).toBeLessThanOrEqual(1);
+    await page.getByLabel('Category', { exact: true }).selectOption('ci-food');
+    const explicit = page.waitForResponse(r => r.url().endsWith('/transactions') && r.request().method() === 'POST' && r.ok());
+    await page.getByRole('button', { name: 'Save transaction' }).click();
+    expect(await (await explicit).json()).toMatchObject({ reviewStatus: 'APPROVED', category: { id: 'ci-food' } });
+
+    expect((await page.request.delete(`/merchant-rules/${learned.rule.id}`)).ok()).toBeTruthy();
+  });
+
   test('monthly spending limit survives a full reload', async ({ page }) => {
     await page.goto('/');
     await waitForHome(page);
@@ -157,6 +221,8 @@ test.describe('ExpensePilot real Worker + D1 flows', () => {
     await openAdd(page);
     await page.getByLabel('Amount').fill('900');
     await page.getByLabel('Description').fill(`Equal split ${suffix}`);
+    // Expense defaults to "Auto (from your rules)", which needs a matching rule; choose the category explicitly.
+    await page.getByLabel('Category', { exact: true }).selectOption('ci-food');
     await page.getByLabel('Split with friends').check();
     await page.getByLabel('Include Shashank').check();
     await page.getByLabel('Include Om').check();
@@ -173,6 +239,7 @@ test.describe('ExpensePilot real Worker + D1 flows', () => {
     await openAdd(page);
     await page.getByLabel('Amount').fill('1000');
     await page.getByLabel('Description').fill(`Unequal split ${suffix}`);
+    await page.getByLabel('Category', { exact: true }).selectOption('ci-food');
     await page.getByLabel('Split with friends').check();
     await page.getByLabel('Include Shashank').check();
     await page.getByLabel('Include Priya').check();
