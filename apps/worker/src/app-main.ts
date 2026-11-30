@@ -1,5 +1,7 @@
 import app from './main';
 import { agentRequest, cleanupAgentData } from './agent';
+import { normalizeMerchant } from './merchant';
+import { findRule, isMerchantRulesPath, learnFromCategoryChange, merchantRulesRequest } from './merchant-rules';
 
 interface Env {
   DB: D1Database;
@@ -108,7 +110,7 @@ async function transactionsForUser(env: Env, userId: string, reviewStatus?: stri
   const txSql = `
     SELECT
       t.id, t.user_id, t.amount, t.currency, t.type, t.review_status,
-      t.description, t.merchant, t.occurred_at, t.note,
+      t.description, t.merchant, t.merchant_raw, t.occurred_at, t.note, t.category_source,
       t.category_id, c.name AS category_name, c.icon AS category_icon,
       t.subcategory_id, s.name AS subcategory_name,
       t.account_id, a.name AS account_name, a.masked_id AS account_masked_id,
@@ -167,8 +169,10 @@ async function transactionsForUser(env: Env, userId: string, reviewStatus?: stri
     reviewStatus: row.review_status,
     description: row.description,
     merchant: row.merchant,
+    merchantRaw: row.merchant_raw || null,
     occurredAt: row.occurred_at,
     note: row.note,
+    categorySource: row.category_source || null,
     category: row.category_id ? { id: row.category_id, name: row.category_name, icon: row.category_icon } : null,
     subcategory: row.subcategory_id ? { id: row.subcategory_id, name: row.subcategory_name } : null,
     account: row.account_id ? { id: row.account_id, name: row.account_name, maskedId: row.account_masked_id } : null,
@@ -276,7 +280,8 @@ export default {
       || path === '/settings/monthly-spending-limit'
       || /^\/friends\/[^/]+$/.test(path)
       || /^\/review\/[^/]+\/approve$/.test(path)
-      || /^\/review\/[^/]+\/category$/.test(path);
+      || /^\/review\/[^/]+\/category$/.test(path)
+      || isMerchantRulesPath(path);
 
     if (!intercepted) return app.fetch(request, env);
 
@@ -284,6 +289,7 @@ export default {
       const userId = await userIdForRequest(request, env);
       if (!userId) return json({ error: 'Authentication required' }, 401);
       if (path === '/agent/chat' || path === '/agent/confirm') return await agentRequest(request, env, userId);
+      if (isMerchantRulesPath(path)) return await merchantRulesRequest(request, env.DB, userId);
 
       if (request.method === 'GET' && path === '/bootstrap') {
         const [user, categories, accounts, friends, auth] = await Promise.all([
@@ -313,7 +319,7 @@ export default {
       if (request.method === 'GET' && path === '/transactions/export.csv') {
         const transactions = await transactionsForUser(env, userId);
         const rows = [
-          ['Date','Type','Status','Description','Merchant','Amount','Category','Subcategory','From account','To account','Paid by','Split details'],
+          ['Date','Type','Status','Description','Merchant','Amount','Category','Subcategory','From account','To account','Paid by','Split details','Raw merchant'],
           ...transactions.map(tx => [
             tx.occurredAt,
             tx.type,
@@ -327,6 +333,7 @@ export default {
             tx.transferAccount?.name || '',
             tx.payer?.name || 'Me',
             tx.splits.map((split: any) => `${split.label}: ${split.amount}`).join(' | '),
+            tx.merchantRaw || '',
           ]),
         ];
         const csv = rows.map(row => row.map(csvCell).join(',')).join('\r\n');
@@ -349,12 +356,20 @@ export default {
         if (!description) return json({ error: 'Add a description.' }, 400);
         if (!['EXPENSE','INCOME','INVESTMENT','TRANSFER'].includes(requestedType)) return json({ error: 'Invalid transaction type.' }, 400);
 
-        const categoryId = body.categoryId ? String(body.categoryId) : null;
-        const subcategoryId = body.subcategoryId ? String(body.subcategoryId) : null;
+        let categoryId = body.categoryId ? String(body.categoryId) : null;
+        let subcategoryId = body.subcategoryId ? String(body.subcategoryId) : null;
         if (categoryId) {
           const validated = await validateReviewCategory(env, userId, categoryId, subcategoryId);
           if ('error' in validated) return validated.error;
         }
+
+        // Merchant: keep the raw text, store the normalized display name, and match rules on the key.
+        const merchantRaw = body.merchant ? String(body.merchant).trim().slice(0, 200) : null;
+        const merchant = normalizeMerchant(merchantRaw || description);
+        // A category chosen explicitly always wins. Without one, a merchant rule pre-fills it, and the
+        // transaction goes to the Review Inbox for a one-tap approval instead of being approved silently.
+        const rule = categoryId ? null : await findRule(env.DB, userId, merchant.key, requestedType);
+        if (rule) { categoryId = rule.categoryId; subcategoryId = rule.subcategoryId; }
 
         const accountId = body.accountId ? String(body.accountId) : null;
         if (accountId && !await accountOwnedByUser(env, userId, accountId)) return json({ error: 'Payment account not found.' }, 400);
@@ -410,13 +425,14 @@ export default {
         const now = new Date().toISOString();
         const insert = env.DB.prepare(`
           INSERT INTO transactions (
-            id, user_id, amount, currency, type, review_status, description, merchant, occurred_at,
-            category_id, subcategory_id, account_id, transfer_account_id, paid_by_friend_id,
+            id, user_id, amount, currency, type, review_status, description, merchant, merchant_raw, merchant_key, occurred_at,
+            category_id, subcategory_id, category_source, account_id, transfer_account_id, paid_by_friend_id,
             note, created_at, updated_at
-          ) VALUES (?, ?, ?, 'INR', ?, 'APPROVED', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ) VALUES (?, ?, ?, 'INR', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `).bind(
-          id, userId, amount, type, description, body.merchant || null, body.occurredAt || now,
-          categoryId, subcategoryId, paidByFriendId ? null : accountId, requestedType === 'TRANSFER' ? transferAccountId : null,
+          id, userId, amount, type, rule ? 'PENDING' : 'APPROVED', description,
+          merchantRaw ? merchant.name || merchantRaw : null, merchantRaw, merchant.key, body.occurredAt || now,
+          categoryId, subcategoryId, rule ? 'rule' : null, paidByFriendId ? null : accountId, requestedType === 'TRANSFER' ? transferAccountId : null,
           paidByFriendId, body.note || null, now, now,
         );
         const statements = [insert];
@@ -483,7 +499,7 @@ export default {
       if (request.method === 'PATCH' && categoryMatch) {
         const id = decodeURIComponent(categoryMatch[1]);
         const transaction = await env.DB.prepare(
-          'SELECT id FROM transactions WHERE id = ? AND user_id = ?',
+          'SELECT id, type, merchant, merchant_raw, merchant_key, description FROM transactions WHERE id = ? AND user_id = ?',
         ).bind(id, userId).first<Row>();
         if (!transaction) return json({ error: 'Transaction not found' }, 404);
 
@@ -497,18 +513,20 @@ export default {
 
         await env.DB.prepare(`
           UPDATE transactions
-          SET category_id = ?, subcategory_id = ?, updated_at = ?
+          SET category_id = ?, subcategory_id = ?, category_source = 'user', updated_at = ?
           WHERE id = ? AND user_id = ?
         `).bind(categoryId, validated.subcategoryId, new Date().toISOString(), id, userId).run();
 
-        return json({ ok: true, id, categoryId, subcategoryId: validated.subcategoryId });
+        // Learn: upsert the merchant rule and tell the UI how many other transactions it could recategorize.
+        const rule = await learnFromCategoryChange(env.DB, userId, transaction, categoryId, validated.subcategoryId);
+        return json({ ok: true, id, categoryId, subcategoryId: validated.subcategoryId, rule });
       }
 
       const approveMatch = path.match(/^\/review\/([^/]+)\/approve$/);
       if (request.method === 'PATCH' && approveMatch) {
         const id = decodeURIComponent(approveMatch[1]);
         const existing = await env.DB.prepare(
-          'SELECT id, review_status, category_id, subcategory_id FROM transactions WHERE id = ? AND user_id = ?',
+          'SELECT id, type, review_status, category_id, subcategory_id, merchant, merchant_raw, merchant_key, description FROM transactions WHERE id = ? AND user_id = ?',
         ).bind(id, userId).first<Row>();
         if (!existing) return json({ error: 'Transaction not found' }, 404);
 
@@ -523,12 +541,17 @@ export default {
           const validated = await validateReviewCategory(env, userId, categoryId, subcategoryId);
           if ('error' in validated) return validated.error;
 
+          // Approving with a different category is also a correction: learn a rule from it. Approving the
+          // category that is already there (e.g. one pre-filled by a rule) only approves.
+          const changed = existing.category_id !== categoryId || (existing.subcategory_id || null) !== validated.subcategoryId;
           await env.DB.prepare(`
             UPDATE transactions
-            SET review_status = 'APPROVED', category_id = ?, subcategory_id = ?, updated_at = ?
+            SET review_status = 'APPROVED', category_id = ?, subcategory_id = ?,
+              category_source = CASE WHEN ? THEN 'user' ELSE category_source END, updated_at = ?
             WHERE id = ? AND user_id = ?
-          `).bind(categoryId, validated.subcategoryId, new Date().toISOString(), id, userId).run();
-          return json({ ok: true, id, reviewStatus: 'APPROVED', categoryId, subcategoryId: validated.subcategoryId });
+          `).bind(categoryId, validated.subcategoryId, changed ? 1 : 0, new Date().toISOString(), id, userId).run();
+          const rule = changed ? await learnFromCategoryChange(env.DB, userId, existing, categoryId, validated.subcategoryId) : null;
+          return json({ ok: true, id, reviewStatus: 'APPROVED', categoryId, subcategoryId: validated.subcategoryId, rule });
         }
 
         if (existing.review_status !== 'APPROVED') {

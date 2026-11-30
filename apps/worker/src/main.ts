@@ -1,4 +1,6 @@
 import app from './index';
+import { normalizeMerchant } from './merchant';
+import { findRule } from './merchant-rules';
 
 interface Env {
   DB: D1Database;
@@ -370,10 +372,17 @@ async function syncGmailV2(env: Env, user: AuthUser) {
       continue;
     }
 
+    // The raw merchant text is kept (and still drives the dedupe key and keyword categories above, so
+    // fingerprints stay stable); the normalized name is displayed and its key matches the user's merchant rules.
+    const normalized = normalizeMerchant(merchant);
+    const rule = await findRule(env.DB, user.id, normalized.key, type);
     const categoryName = categoryNameFor(merchant, combined, type);
-    const category = await env.DB.prepare(
-      'SELECT id FROM categories WHERE user_id = ? AND name = ? LIMIT 1',
-    ).bind(user.id, categoryName).first<Row>();
+    const category = rule
+      ? { id: rule.categoryId }
+      : await env.DB.prepare(
+        'SELECT id FROM categories WHERE user_id = ? AND name = ? LIMIT 1',
+      ).bind(user.id, categoryName).first<Row>();
+    const confidence = rule || categoryName !== 'Other' ? 'high' : 'medium';
     const accountId = await accountForSender(env, user.id, sender);
     const txId = crypto.randomUUID();
     const now = new Date().toISOString();
@@ -381,11 +390,13 @@ async function syncGmailV2(env: Env, user: AuthUser) {
     const transactionInsert = env.DB.prepare(`
       INSERT INTO transactions (
         id, user_id, amount, currency, type, review_status, description,
-        merchant, occurred_at, category_id, account_id, note, created_at, updated_at
-      ) VALUES (?, ?, ?, 'INR', ?, 'PENDING', ?, ?, ?, ?, ?, ?, ?, ?)
+        merchant, merchant_raw, merchant_key, occurred_at, category_id, subcategory_id, category_source,
+        account_id, note, created_at, updated_at
+      ) VALUES (?, ?, ?, 'INR', ?, 'PENDING', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).bind(
-      txId, user.id, amount, type, subject || merchant, merchant, occurredAt,
-      category?.id || null, accountId, 'Imported from bank email', now, now,
+      txId, user.id, amount, type, subject || merchant, normalized.name || merchant, merchant, normalized.key, occurredAt,
+      category?.id || null, rule?.subcategoryId || null, rule ? 'rule' : null,
+      accountId, 'Imported from bank email', now, now,
     );
 
     const importedMessageWrite = existingMessage
@@ -394,7 +405,7 @@ async function syncGmailV2(env: Env, user: AuthUser) {
           SET sender = ?, subject = ?, confidence = ?, transaction_id = ?, dedupe_key = ?
           WHERE id = ?
         `).bind(
-          sender, subject, categoryName === 'Other' ? 'medium' : 'high', txId, dedupeKey, existingMessage.id,
+          sender, subject, confidence, txId, dedupeKey, existingMessage.id,
         )
       : env.DB.prepare(`
           INSERT INTO imported_messages (
@@ -403,7 +414,7 @@ async function syncGmailV2(env: Env, user: AuthUser) {
           ) VALUES (?, ?, 'gmail', ?, ?, ?, ?, ?, ?)
         `).bind(
           crypto.randomUUID(), user.id, messageId, sender, subject,
-          categoryName === 'Other' ? 'medium' : 'high', txId, dedupeKey,
+          confidence, txId, dedupeKey,
         );
 
     try {
