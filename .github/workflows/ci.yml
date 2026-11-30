@@ -72,10 +72,23 @@ jobs:
               ('ci-e2e-pending','ci-user',875,'INR','EXPENSE','PENDING','CI browser pending','CI Browser Shop','2026-10-12T11:00:00Z','ci-food','ci-dining','ci-hdfc','2026-10-12T11:00:00Z','2026-10-12T11:00:00Z'),
               ('ci-salary-tx','ci-user',100000,'INR','INCOME','APPROVED','CI Salary','CI Employer','2026-10-01T09:00:00Z','ci-salary','ci-salary-sub',NULL,'2026-10-01T09:00:00Z','2026-10-01T09:00:00Z');
 
+            -- One pending Review row per Playwright project (apps/web/playwright.config.ts).
+            -- All projects share this D1 database, so each project approves its own row.
+            INSERT INTO transactions (id,user_id,amount,currency,type,review_status,description,merchant,occurred_at,category_id,subcategory_id,account_id,created_at,updated_at)
+            VALUES
+              ('ci-e2e-review-chromium','ci-user',875,'INR','EXPENSE','PENDING','CI review chromium','CI Review chromium','2026-10-12T11:00:00Z','ci-food','ci-dining','ci-hdfc','2026-10-12T11:00:00Z','2026-10-12T11:00:00Z'),
+              ('ci-e2e-review-firefox','ci-user',875,'INR','EXPENSE','PENDING','CI review firefox','CI Review firefox','2026-10-12T11:00:00Z','ci-food','ci-dining','ci-hdfc','2026-10-12T11:00:00Z','2026-10-12T11:00:00Z'),
+              ('ci-e2e-review-webkit','ci-user',875,'INR','EXPENSE','PENDING','CI review webkit','CI Review webkit','2026-10-12T11:00:00Z','ci-food','ci-dining','ci-hdfc','2026-10-12T11:00:00Z','2026-10-12T11:00:00Z'),
+              ('ci-e2e-review-mobile-chrome','ci-user',875,'INR','EXPENSE','PENDING','CI review mobile-chrome','CI Review mobile-chrome','2026-10-12T11:00:00Z','ci-food','ci-dining','ci-hdfc','2026-10-12T11:00:00Z','2026-10-12T11:00:00Z');
+
             INSERT INTO imported_messages (id,user_id,provider,provider_message_id,sender,subject,confidence,transaction_id,dedupe_key)
             VALUES
               ('ci-msg','ci-user','gmail','ci-message','alerts@hdfcbank.net','CI transaction','high','ci-pending','ci-dedupe-one'),
-              ('ci-e2e-msg','ci-user','gmail','ci-e2e-message','alerts@hdfcbank.net','CI browser transaction','high','ci-e2e-pending','ci-dedupe-two');
+              ('ci-e2e-msg','ci-user','gmail','ci-e2e-message','alerts@hdfcbank.net','CI browser transaction','high','ci-e2e-pending','ci-dedupe-two'),
+              ('ci-e2e-msg-chromium','ci-user','gmail','ci-e2e-message-chromium','alerts@hdfcbank.net','CI review chromium','high','ci-e2e-review-chromium','ci-dedupe-review-chromium'),
+              ('ci-e2e-msg-firefox','ci-user','gmail','ci-e2e-message-firefox','alerts@hdfcbank.net','CI review firefox','high','ci-e2e-review-firefox','ci-dedupe-review-firefox'),
+              ('ci-e2e-msg-webkit','ci-user','gmail','ci-e2e-message-webkit','alerts@hdfcbank.net','CI review webkit','high','ci-e2e-review-webkit','ci-dedupe-review-webkit'),
+              ('ci-e2e-msg-mobile-chrome','ci-user','gmail','ci-e2e-message-mobile-chrome','alerts@hdfcbank.net','CI review mobile-chrome','high','ci-e2e-review-mobile-chrome','ci-dedupe-review-mobile-chrome');
           "
 
       - name: Install Playwright browsers

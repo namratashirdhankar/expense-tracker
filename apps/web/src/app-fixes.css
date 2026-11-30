@@ -1,5 +1,10 @@
 /* Final layout and interaction fixes. Loaded after the legacy theme so these rules win. */
-.app-shell{overflow-x:hidden}
+/* clip (not hidden) so .app-shell is not a scroll container: sticky .brandbar/.app-status/.save-bar must stick to the viewport.
+   With overflow:hidden the save-bar stuck relative to the shell and covered the last split friend. Older browsers keep styles.css overflow:hidden. */
+.app-shell{overflow:clip}
+/* Without an explicit track an implicit grid column grows to its widest child's min-content (e.g. 499px on a 412px phone),
+   pushing the Transactions toolbar/pagination off-screen. */
+.stack,.transaction-list{grid-template-columns:minmax(0,1fr)}
 .brandbar{gap:12px;padding:18px 18px 12px;min-height:72px}
 .brand-copy{min-width:0;flex:1}
 .header-actions{display:flex;align-items:center;justify-content:flex-end;gap:9px;flex:0 0 auto}

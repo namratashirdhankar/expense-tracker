@@ -40,29 +40,34 @@ test.describe('ExpensePilot real Worker + D1 flows', () => {
       await openTab(page, tab);
       await assertNoHorizontalOverflow();
     }
-    await expect(page.getByRole('button', { name: 'Add transaction' })).toBeVisible();
+    // The Home quick-action card is also named "Add transaction"; this asserts the always-present nav FAB.
+    await expect(page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Add transaction' })).toBeVisible();
     await expect(page.getByRole('button', { name: /Sync bank transactions/i })).toBeVisible();
   });
 
-  test('tags an imported transaction, approves it, and never loses it', async ({ page, browserName }) => {
-    test.skip(browserName !== 'chromium', 'Stateful seeded Review transaction is validated once; navigation/layout runs on every browser.');
+  test('tags an imported transaction, approves it, and never loses it', async ({ page }, testInfo) => {
+    // Every project shares one D1 database, so each project approves its own seeded row
+    // (see "Seed authenticated CI scenario" in .github/workflows/ci.yml).
+    const project = testInfo.project.name;
+    const txId = `ci-e2e-review-${project}`;
+    const merchant = `CI Review ${project}`;
     await page.goto('/');
     await waitForHome(page);
     await openTab(page, 'Review');
-    const reviewCard = page.locator('.review-card').filter({ hasText: 'CI Browser Shop' });
+    const reviewCard = page.locator('.review-card').filter({ has: page.getByText(merchant, { exact: true }) });
     await expect(reviewCard).toHaveCount(1);
-    const categorySaved = page.waitForResponse(r => r.url().includes('/review/ci-e2e-pending/category') && r.request().method() === 'PATCH' && r.ok());
+    const categorySaved = page.waitForResponse(r => r.url().includes(`/review/${txId}/category`) && r.request().method() === 'PATCH' && r.ok());
     await reviewCard.getByRole('button', { name: /Travel/i }).click();
     await categorySaved;
-    const subcategorySaved = page.waitForResponse(r => r.url().includes('/review/ci-e2e-pending/category') && r.request().method() === 'PATCH' && r.ok());
-    await reviewCard.getByLabel('Subcategory for CI Browser Shop').selectOption('ci-cab');
+    const subcategorySaved = page.waitForResponse(r => r.url().includes(`/review/${txId}/category`) && r.request().method() === 'PATCH' && r.ok());
+    await reviewCard.getByLabel(`Subcategory for ${merchant}`, { exact: true }).selectOption('ci-cab');
     await subcategorySaved;
-    const approvalResponse = page.waitForResponse(r => r.url().includes('/review/ci-e2e-pending/approve') && r.request().method() === 'PATCH' && r.ok());
+    const approvalResponse = page.waitForResponse(r => r.url().includes(`/review/${txId}/approve`) && r.request().method() === 'PATCH' && r.ok());
     await reviewCard.getByRole('button', { name: 'Approve' }).click();
     await approvalResponse;
     await expect(reviewCard).toHaveCount(0);
     const transactions = await (await page.request.get('/transactions')).json();
-    const approved = transactions.find((tx: any) => tx.id === 'ci-e2e-pending');
+    const approved = transactions.find((tx: any) => tx.id === txId);
     expect(approved.reviewStatus).toBe('APPROVED');
     expect(approved.category?.id).toBe('ci-travel');
     expect(approved.subcategory?.id).toBe('ci-cab');
