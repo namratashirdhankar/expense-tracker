@@ -24,8 +24,10 @@ type Transaction = {
   reviewStatus:string;
   description:string;
   merchant?:string;
+  merchantRaw?:string|null;
   occurredAt:string;
   note?:string|null;
+  categorySource?:'rule'|'user'|null;
   category?:{id?:string;name:string;icon?:string}|null;
   subcategory?:{id?:string;name:string}|null;
   account?:{id?:string;name:string;maskedId?:string}|null;
@@ -35,6 +37,9 @@ type Transaction = {
   splits?:Split[];
 };
 type ReviewItem = Transaction & { importedMessage?:{confidence?:string;sender?:string;subject?:string} };
+type LearnedRule = { id:string; merchantKey:string; merchantName:string; others:{count:number;pending:number;approved:number} };
+type RulePrompt = LearnedRule & { categoryId:string; subcategoryId:string|null };
+type MerchantRule = { id:string; merchantKey:string; merchantName:string; category:{id:string;name:string;icon?:string}; subcategory?:{id:string;name:string}|null; updatedAt?:string };
 type AppTab = 'home'|'transactions'|'review'|'add'|'friends'|'categories'|'chat';
 type SyncResult = { imported?:number; duplicates?:number; alreadyImported?:number; unparsed?:number; ignoredNonBank?:number; checked?:number; candidateMessages?:number; error?:string };
 
@@ -81,6 +86,8 @@ function App() {
   const [approving,setApproving] = useState<Set<string>>(new Set());
   const [tagging,setTagging] = useState<Set<string>>(new Set());
   const [savingLimit,setSavingLimit] = useState(false);
+  const [rulePrompt,setRulePrompt] = useState<RulePrompt|null>(null);
+  const [applyingRule,setApplyingRule] = useState(false);
   const autoSyncStarted = useRef(false);
   const tagQueues = useRef<Map<string,Promise<void>>>(new Map());
   const tagVersions = useRef<Record<string,number>>({});
@@ -132,6 +139,28 @@ function App() {
     void syncEmail(true);
   }, [boot, syncEmail]);
 
+  // After a recategorization the Worker upserts a merchant rule and reports how many other transactions of that
+  // merchant have a different category. Offer to apply it to them; "No" keeps the rule for future transactions only.
+  const offerRule = (rule:LearnedRule|null|undefined, categoryId:string, subcategoryId:string|null) => {
+    if (!rule) return;
+    if (rule.others?.count > 0) setRulePrompt({...rule, categoryId, subcategoryId});
+    else setRulePrompt(current => current?.id === rule.id ? null : current);
+  };
+
+  const applyRuleToOthers = async (prompt:RulePrompt) => {
+    setApplyingRule(true);
+    try {
+      const result = await requestJson<{updated:number}>('/merchant-rules/' + encodeURIComponent(prompt.id) + '/apply', { method:'POST' });
+      setRulePrompt(null);
+      setStatus(`Updated ${result.updated} other ${prompt.merchantName} transaction${result.updated === 1 ? '' : 's'}.`);
+      void loadAll(false);
+    } catch (cause) {
+      setStatus(cause instanceof Error ? cause.message : 'Could not apply the rule.');
+    } finally {
+      setApplyingRule(false);
+    }
+  };
+
   const tagReview = (id:string, categoryId:string, subcategoryId = '') => {
     if (!boot || !categoryId) return;
     const category = boot.categories.find(item => item.id === categoryId);
@@ -140,18 +169,19 @@ function App() {
     const nextCategory = { id:category.id, name:category.name, icon:category.icon };
     const nextSubcategory = subcategory ? { id:subcategory.id, name:subcategory.name } : null;
 
-    setReview(current => current.map(item => item.id === id ? {...item, category:nextCategory, subcategory:nextSubcategory} : item));
-    setTransactions(current => current.map(item => item.id === id ? {...item, category:nextCategory, subcategory:nextSubcategory} : item));
+    setReview(current => current.map(item => item.id === id ? {...item, category:nextCategory, subcategory:nextSubcategory, categorySource:'user'} : item));
+    setTransactions(current => current.map(item => item.id === id ? {...item, category:nextCategory, subcategory:nextSubcategory, categorySource:'user'} : item));
     setTagging(current => new Set(current).add(id));
 
     const version = (tagVersions.current[id] || 0) + 1;
     tagVersions.current[id] = version;
     const previous = tagQueues.current.get(id) || Promise.resolve();
     const task = previous.catch(() => undefined).then(async () => {
-      await requestJson<{ok:boolean}>('/review/' + encodeURIComponent(id) + '/category', {
+      const result = await requestJson<{ok:boolean;rule?:LearnedRule|null}>('/review/' + encodeURIComponent(id) + '/category', {
         method:'PATCH', headers:{'content-type':'application/json'},
         body:JSON.stringify({ categoryId, subcategoryId:subcategoryId || null }),
       });
+      if (tagVersions.current[id] === version) offerRule(result?.rule, categoryId, subcategoryId || null);
     });
     tagQueues.current.set(id, task);
 
@@ -185,11 +215,12 @@ function App() {
     setDashboard(current => applyApprovedTransaction(current, approvedItem, 1, true));
 
     try {
-      await requestJson<{ok:boolean}>('/review/' + encodeURIComponent(id) + '/approve', {
+      const result = await requestJson<{ok:boolean;rule?:LearnedRule|null}>('/review/' + encodeURIComponent(id) + '/approve', {
         method:'PATCH', headers:{'content-type':'application/json'},
         body:JSON.stringify({ categoryId:finalCategoryId || null, subcategoryId:finalSubcategoryId || null }),
       });
       setStatus('Transaction approved and category saved.');
+      if (finalCategoryId) offerRule(result?.rule, finalCategoryId, finalSubcategoryId || null);
       void loadAll(false);
     } catch (cause) {
       setReview(current => current.some(tx => tx.id === item.id) ? current : [item, ...current]);
@@ -237,6 +268,7 @@ function App() {
     <div className="blob blob-a" /><div className="blob blob-b" /><div className="blob blob-c" />
     <header className="brandbar"><div className="brand-copy"><div className="brand">Expense<span>Pilot</span></div><div className="tagline">Small spends. Brighter tomorrows.</div></div><div className="header-actions"><button className="assistant-button" type="button" onClick={()=>setTab('chat')} aria-label="Open AI assistant" title="AI assistant">💬<span>Ask AI</span></button><button className="sync-button" type="button" onClick={()=>void syncEmail(false)} disabled={syncing} aria-label="Sync bank transactions from Gmail">{syncing?'↻ Syncing…':'↻ Sync'}</button><div className="avatar" title={boot.user.name}>{initial}</div></div></header>
     {(status || error) && <div className={'app-status '+(error?'error':'')} role="status"><span>{error || status}</span><button type="button" aria-label="Dismiss message" onClick={()=>{setStatus('');setError('')}}>×</button></div>}
+    {rulePrompt && <RuleApplyPrompt prompt={rulePrompt} categories={boot.categories} applying={applyingRule} onYes={()=>void applyRuleToOthers(rulePrompt)} onNo={()=>{setRulePrompt(null);setStatus(`Rule saved. New ${rulePrompt.merchantName} transactions will be pre-filled.`);}}/>}
     <main className="screen">
       {tab==='home'&&<Home boot={boot} dashboard={dashboard} onReview={()=>setTab('review')} onAdd={()=>setTab('add')} onTransactions={()=>setTab('transactions')} onSaveLimit={saveLimit} savingLimit={savingLimit}/>} 
       {tab==='transactions'&&<Transactions items={transactions}/>} 
@@ -249,6 +281,21 @@ function App() {
       <Nav active={tab==='home'} icon="⌂" label="Home" onClick={()=>setTab('home')}/><Nav active={tab==='transactions'} icon="↕" label="Transactions" onClick={()=>setTab('transactions')}/><Nav active={tab==='review'} icon="▤" label="Review" badge={review.length||dashboard.pending} onClick={()=>setTab('review')}/><button className="fab" aria-label="Add transaction" onClick={()=>setTab('add')}>＋</button><Nav active={tab==='friends'} icon="♟" label="Friends" onClick={()=>setTab('friends')}/><Nav active={tab==='categories'} icon="◫" label="Categories" onClick={()=>setTab('categories')}/>
     </nav>
   </div>;
+}
+
+function categoryLabel(categories:Category[], categoryId:string, subcategoryId?:string|null){
+  const category=categories.find(item=>item.id===categoryId); if(!category)return 'this category';
+  const subcategory=subcategoryId?category.subcategories.find(item=>item.id===subcategoryId):undefined;
+  return subcategory?`${category.name} › ${subcategory.name}`:category.name;
+}
+
+function RuleApplyPrompt({prompt,categories,applying,onYes,onNo}:{prompt:RulePrompt;categories:Category[];applying:boolean;onYes:()=>void;onNo:()=>void}){
+  const {count,pending,approved}=prompt.others;
+  const parts=[pending?`${pending} pending`:'',approved?`${approved} already approved`:''].filter(Boolean).join(', ');
+  return <section className="rule-prompt" role="dialog" aria-label="Apply merchant rule" aria-live="polite">
+    <div><b>Apply to {count} other {prompt.merchantName} transaction{count===1?'':'s'}?</b><small>Set {count===1?'it':'them'} to {categoryLabel(categories,prompt.categoryId,prompt.subcategoryId)}{parts?` (${parts})`:''}. New {prompt.merchantName} transactions will be pre-filled either way, and still wait in Review for your approval.</small></div>
+    <div className="rule-prompt-actions"><button type="button" className="rule-yes" onClick={onYes} disabled={applying}>{applying?'Applying…':'Yes, apply'}</button><button type="button" onClick={onNo} disabled={applying}>No</button></div>
+  </section>;
 }
 
 function LoadingShell(){ return <div className="app-shell"><header className="brandbar"><div className="brand">Expense<span>Pilot</span></div></header><main className="screen"><div className="loading-card"><span className="spinner"/>Loading your money…</div></main></div>; }
@@ -282,7 +329,7 @@ function Transactions({items}:{items:Transaction[]}){
 
 function Review({items,categories,pending,onApprove,onTag,approving,tagging}:{items:ReviewItem[];categories:Category[];pending:number;onApprove:(id:string,categoryId?:string,subcategoryId?:string)=>Promise<void>;onTag:(id:string,categoryId:string,subcategoryId?:string)=>void;approving:Set<string>;tagging:Set<string>}){
   const [filter,setFilter]=useState<'all'|'attention'>('all'); const needsAttention=items.filter(item=>(item.importedMessage?.confidence||'medium')!=='high'); const visibleItems=filter==='all'?items:needsAttention;
-  return <div className="stack"><section className="page-intro review-intro"><div className="review-intro-copy"><div className="eyebrow">Review · tag · approve</div><h1>Review Inbox <sup>{pending}</sup></h1><p>Choose the category for each amount, then approve it. Category changes save automatically.</p></div><span className="mini-illustration">💌🏷️</span></section><div className="filter-pills" role="tablist" aria-label="Review filters"><button role="tab" aria-selected={filter==='all'} className={filter==='all'?'selected':''} onClick={()=>setFilter('all')}>All <b>{items.length}</b></button><button role="tab" aria-selected={filter==='attention'} className={filter==='attention'?'selected':''} onClick={()=>setFilter('attention')}>Needs attention <b>{needsAttention.length}</b></button></div><section className="review-list">{visibleItems.length===0&&<div className="empty">🎉<h3>You're all caught up</h3><p>No transactions need review in this view.</p></div>}{visibleItems.map(item=>{const categoryOptions=categories.filter(category=>item.type==='INCOME'?category.kind==='income'||category.name==='Salary':category.kind!=='income');const selectedCategory=categoryOptions.find(category=>category.id===item.category?.id);const canApprove=categoryOptions.length===0||Boolean(selectedCategory);const isSavingTag=tagging.has(item.id);return <article className="review-card review-card-v2" key={item.id}><div className="review-card-head"><div className="review-merchant-block"><div className="merchant-logo">{merchantEmoji(item.merchant)}</div><div className="review-merchant-copy"><b>{item.merchant||item.description}</b><small>{dateLabel(item.occurredAt)} · {item.account?.name||'Bank email'}</small></div></div><strong className="review-amount">{money(Number(item.amount))}</strong></div><div className="review-context-row"><span className="confidence">✦ {item.importedMessage?.confidence||'medium'} confidence</span><span className="review-source">Imported from Gmail</span></div><div className="review-tag-panel"><div className="review-tag-heading"><div><b>Tag this amount</b><small>Pick the category this transaction belongs to</small></div><span className={'review-tag-state '+(isSavingTag?'saving':'')}>{isSavingTag?'Saving…':'Auto-save'}</span></div><div className="review-category-chips" aria-label={`Categories for ${item.merchant||item.description}`}>{categoryOptions.map(category=><button type="button" key={category.id} className={'review-category-chip '+(selectedCategory?.id===category.id?'selected':'')} aria-pressed={selectedCategory?.id===category.id} onClick={()=>onTag(item.id,category.id,'')}><span>{category.icon||'✨'}</span>{category.name}</button>)}</div>{selectedCategory?.subcategories.length?<label className="review-subcategory">Subcategory<select aria-label={`Subcategory for ${item.merchant||item.description}`} value={item.subcategory?.id||''} onChange={event=>onTag(item.id,selectedCategory.id,event.target.value)}><option value="">No subcategory</option>{selectedCategory.subcategories.map(subcategory=><option key={subcategory.id} value={subcategory.id}>{subcategory.name}</option>)}</select></label>:null}{!canApprove&&<div className="review-uncategorized-note">Choose a category before approving this amount.</div>}</div><button className="approve approve-wide" aria-label="Approve" disabled={approving.has(item.id)||!canApprove} onClick={()=>void onApprove(item.id,item.category?.id,item.subcategory?.id)}>{approving.has(item.id)?'Approving…':'Approve & save category →'}</button></article>;})}</section></div>;
+  return <div className="stack"><section className="page-intro review-intro"><div className="review-intro-copy"><div className="eyebrow">Review · tag · approve</div><h1>Review Inbox <sup>{pending}</sup></h1><p>Choose the category for each amount, then approve it. Category changes save automatically.</p></div><span className="mini-illustration">💌🏷️</span></section><div className="filter-pills" role="tablist" aria-label="Review filters"><button role="tab" aria-selected={filter==='all'} className={filter==='all'?'selected':''} onClick={()=>setFilter('all')}>All <b>{items.length}</b></button><button role="tab" aria-selected={filter==='attention'} className={filter==='attention'?'selected':''} onClick={()=>setFilter('attention')}>Needs attention <b>{needsAttention.length}</b></button></div><section className="review-list">{visibleItems.length===0&&<div className="empty">🎉<h3>You're all caught up</h3><p>No transactions need review in this view.</p></div>}{visibleItems.map(item=>{const categoryOptions=categories.filter(category=>item.type==='INCOME'?category.kind==='income'||category.name==='Salary':category.kind!=='income');const selectedCategory=categoryOptions.find(category=>category.id===item.category?.id);const canApprove=categoryOptions.length===0||Boolean(selectedCategory);const isSavingTag=tagging.has(item.id);return <article className="review-card review-card-v2" key={item.id}><div className="review-card-head"><div className="review-merchant-block"><div className="merchant-logo">{merchantEmoji(item.merchant)}</div><div className="review-merchant-copy"><b title={item.merchantRaw||undefined}>{item.merchant||item.description}</b><small>{dateLabel(item.occurredAt)} · {item.account?.name||'Bank email'}</small></div></div><strong className="review-amount">{money(Number(item.amount))}</strong></div><div className="review-context-row"><span className="confidence">✦ {item.importedMessage?.confidence||'medium'} confidence</span>{item.categorySource==='rule'?<span className="rule-chip">✦ From your rule</span>:<span className="review-source">{item.importedMessage?'Imported from Gmail':'Added manually'}</span>}</div><div className="review-tag-panel"><div className="review-tag-heading"><div><b>Tag this amount</b><small>Pick the category this transaction belongs to</small></div><span className={'review-tag-state '+(isSavingTag?'saving':'')}>{isSavingTag?'Saving…':'Auto-save'}</span></div><div className="review-category-chips" aria-label={`Categories for ${item.merchant||item.description}`}>{categoryOptions.map(category=><button type="button" key={category.id} className={'review-category-chip '+(selectedCategory?.id===category.id?'selected':'')} aria-pressed={selectedCategory?.id===category.id} onClick={()=>onTag(item.id,category.id,'')}><span>{category.icon||'✨'}</span>{category.name}</button>)}</div>{selectedCategory?.subcategories.length?<label className="review-subcategory">Subcategory<select aria-label={`Subcategory for ${item.merchant||item.description}`} value={item.subcategory?.id||''} onChange={event=>onTag(item.id,selectedCategory.id,event.target.value)}><option value="">No subcategory</option>{selectedCategory.subcategories.map(subcategory=><option key={subcategory.id} value={subcategory.id}>{subcategory.name}</option>)}</select></label>:null}{!canApprove&&<div className="review-uncategorized-note">Choose a category before approving this amount.</div>}</div><button className="approve approve-wide" aria-label="Approve" disabled={approving.has(item.id)||!canApprove} onClick={()=>void onApprove(item.id,item.category?.id,item.subcategory?.id)}>{approving.has(item.id)?'Approving…':'Approve & save category →'}</button></article>;})}</section></div>;
 }
 
 function equalSplit(total:number, friendIds:string[]){const count=friendIds.length+1;if(count<=1)return {me:total,friends:{}};const base=Math.floor((total/count)*100)/100;const friends:Record<string,number>={};for(const id of friendIds)friends[id]=base;const me=Math.round((total-base*friendIds.length)*100)/100;return {me,friends};}
@@ -321,7 +368,15 @@ function Friends({friends,receivable,payable,onChanged}:{friends:Friend[];receiv
 function Categories({categories,onCreated}:{categories:Category[];onCreated:(category:Category)=>void}){
   const [name,setName]=useState('');const [limit,setLimit]=useState('');const [open,setOpen]=useState(false);const [error,setError]=useState('');const [saving,setSaving]=useState(false);
   const create=async(e:FormEvent)=>{e.preventDefault();setError('');if(!name.trim()){setError('Enter a category name.');return;}if(limit&&(!Number.isFinite(Number(limit))||Number(limit)<=0)){setError('Monthly limit must be a positive amount.');return;}setSaving(true);try{const created=await requestJson<Category>('/categories',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({name:name.trim(),monthlyLimit:limit?Number(limit):null,icon:'✨',kind:'expense'})});onCreated(created);setName('');setLimit('');setOpen(false);}catch(cause){setError(cause instanceof Error?cause.message:'Could not create category.');}finally{setSaving(false);}};
-  return <div className="stack"><section className="page-intro compact"><div><div className="eyebrow">Make it yours</div><h1>Categories</h1><p>Create the structure that matches your life.</p></div><span className="mini-illustration">🌈</span></section><button className="primary-wide" onClick={()=>setOpen(!open)}>＋ Add category</button>{open&&<form className="form-card category-form" onSubmit={create}><label>Name<input value={name} onChange={e=>setName(e.target.value)} placeholder="e.g. Family"/></label><label>Monthly limit<input value={limit} inputMode="decimal" onChange={e=>setLimit(e.target.value)} placeholder="Optional"/></label>{error&&<div className="form-error" role="alert">{error}</div>}<button className="save-button" disabled={saving}>{saving?'Creating…':'Create category'}</button></form>}<section className="category-list">{categories.length===0?<div className="mini-empty">No categories yet.</div>:categories.map(c=><article key={c.id}><div className="cat-icon">{c.icon||'✨'}</div><div><b>{c.name}</b><small>{c.subcategories.length} subcategories {c.monthlyLimit?'· '+money(Number(c.monthlyLimit))+' limit':''}</small></div></article>)}</section></div>;
+  return <div className="stack"><section className="page-intro compact"><div><div className="eyebrow">Make it yours</div><h1>Categories</h1><p>Create the structure that matches your life.</p></div><span className="mini-illustration">🌈</span></section><button className="primary-wide" onClick={()=>setOpen(!open)}>＋ Add category</button>{open&&<form className="form-card category-form" onSubmit={create}><label>Name<input value={name} onChange={e=>setName(e.target.value)} placeholder="e.g. Family"/></label><label>Monthly limit<input value={limit} inputMode="decimal" onChange={e=>setLimit(e.target.value)} placeholder="Optional"/></label>{error&&<div className="form-error" role="alert">{error}</div>}<button className="save-button" disabled={saving}>{saving?'Creating…':'Create category'}</button></form>}<section className="category-list">{categories.length===0?<div className="mini-empty">No categories yet.</div>:categories.map(c=><article key={c.id}><div className="cat-icon">{c.icon||'✨'}</div><div><b>{c.name}</b><small>{c.subcategories.length} subcategories {c.monthlyLimit?'· '+money(Number(c.monthlyLimit))+' limit':''}</small></div></article>)}</section><MerchantRules/></div>;
+}
+
+// Rules are created by changing a category in Review. To edit one, delete it and recategorize a transaction again.
+function MerchantRules(){
+  const [rules,setRules]=useState<MerchantRule[]|null>(null);const [error,setError]=useState('');const [deleting,setDeleting]=useState<string|null>(null);
+  useEffect(()=>{let active=true;requestJson<MerchantRule[]>('/merchant-rules').then(result=>{if(active)setRules(Array.isArray(result)?result:[]);}).catch(cause=>{if(active){setRules([]);setError(cause instanceof Error?cause.message:'Could not load rules.');}});return()=>{active=false;};},[]);
+  const remove=async(rule:MerchantRule)=>{setDeleting(rule.id);setError('');try{await requestJson('/merchant-rules/'+encodeURIComponent(rule.id),{method:'DELETE'});setRules(current=>(current||[]).filter(item=>item.id!==rule.id));}catch(cause){setError(cause instanceof Error?cause.message:'Could not delete rule.');}finally{setDeleting(null);}};
+  return <section className="merchant-rules" aria-label="Merchant rules"><div className="section-head"><div><small>Learned from your Review changes</small><h2>Merchant rules</h2></div></div><p className="merchant-rules-note">When you change a category in Review, new transactions from that merchant get the same category pre-filled. You still approve them. To change a rule, delete it and recategorize a transaction.</p>{error&&<div className="form-error" role="alert">{error}</div>}{rules===null?<div className="mini-empty">Loading rules…</div>:rules.length===0?<div className="mini-empty">No rules yet. Change a category in Review to create one.</div>:<ul className="merchant-rule-list">{rules.map(rule=><li key={rule.id}><div><b>{rule.merchantName}</b><small>→ {rule.category.icon?rule.category.icon+' ':''}{rule.category.name}{rule.subcategory?` › ${rule.subcategory.name}`:''}</small></div><button type="button" aria-label={`Delete rule for ${rule.merchantName}`} disabled={deleting===rule.id} onClick={()=>void remove(rule)}>{deleting===rule.id?'Deleting…':'Delete'}</button></li>)}</ul>}</section>;
 }
 
 function titleCase(value:string){return value.toLowerCase().replaceAll('_',' ').replace(/\b\w/g,c=>c.toUpperCase());}
