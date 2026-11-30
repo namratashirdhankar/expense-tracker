@@ -1,0 +1,31 @@
+/* Free-form transaction tags: chip input (Add form, Review cards), row chips and tag filter (Transactions), Top tags (Home). */
+.tag-chip{display:inline-flex;align-items:center;gap:3px;max-width:100%;min-width:0;border:1.5px solid #203c34;border-radius:99px;background:#d9f2e6;color:#173a30;padding:3px 8px;font-size:10px;font-weight:800;line-height:1.3;overflow-wrap:anywhere;word-break:break-word}
+button.tag-chip{cursor:pointer}
+.tag-chip.selected{background:#203c34;color:#fff}
+.tag-chip button{border:0;background:transparent;color:inherit;font-size:14px;line-height:1;padding:0 0 0 3px;cursor:pointer;min-width:18px;min-height:18px}
+.tag-input{display:grid;gap:6px;min-width:0}
+.tag-input-box{display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-width:0;border:1px solid #e7ded3;background:#fffdf8;border-radius:13px;padding:7px 8px}
+.tag-input-box:focus-within{border-color:#0e6b56}
+.form-card .tag-input-box input,.tag-input-box input{flex:1 1 110px;min-width:0;width:auto;border:0;background:transparent;padding:5px 2px;outline:none;color:#213a34;font-size:13px}
+.tag-suggestions{display:flex;flex-wrap:wrap;gap:6px;min-width:0}
+.tag-suggestions button{max-width:100%;overflow-wrap:anywhere;border:1.5px dashed #203c34;border-radius:99px;background:#fffdf5;color:#203c34;padding:4px 9px;font-size:10px;font-weight:800;cursor:pointer}
+.tag-suggestions .tag-new{border-style:solid;background:#ffe083}
+.tag-input .inline-error{font-size:10px}
+.tag-field{display:grid;gap:6px;margin-bottom:13px;min-width:0}
+.tag-field>span,.review-free-tags>small{font-size:11px;font-weight:700;color:#56645e}
+.tag-field i,.review-free-tags i{font-style:normal;font-weight:600;color:#8a958f}
+.review-free-tags{display:grid;gap:6px;margin-top:10px;min-width:0}
+.review-free-tags .tag-input-box{border:2px solid #203c34;background:#fffdf5}
+.transaction-tags{display:flex;flex-wrap:wrap;gap:5px;margin-top:7px;min-width:0}
+.transaction-tag-filter{grid-column:1/-1;display:flex;align-items:center;gap:6px;min-width:0;border:2px solid #203c34;background:#fffdf5;border-radius:14px;padding:4px 8px 4px 12px}
+.transaction-tag-filter span{font-weight:900}
+.transaction-tag-filter select{flex:1;min-width:0;border:0;background:transparent;color:#203c34;font-weight:800;font-size:11px;padding:6px 0;outline:none}
+.transaction-tag-filter button{border:0;background:#ffcad8;border-radius:99px;width:24px;height:24px;font-weight:900;cursor:pointer}
+.top-tags{background:#fff;border:1px solid #f0e6d8;border-radius:27px;padding:14px 15px;box-shadow:0 14px 34px rgba(64,48,17,.07);min-width:0}
+.top-tags small{color:#76827d;font-size:10px}
+.top-tags ul{list-style:none;margin:8px 0 0;padding:0}
+.top-tags li{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:8px;align-items:center;padding:7px 0;border-bottom:1px solid #eee7de}
+.top-tags li:last-child{border:0}
+.top-tags li span{color:#76827d;font-size:10px}
+.top-tags li b{font-size:12px}
+.top-tags .tag-chip{justify-self:start}

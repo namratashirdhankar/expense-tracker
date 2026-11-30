@@ -1,7 +1,7 @@
 import '@testing-library/jest-dom/vitest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import App from './App';
+import App, { normalizeTag } from './App';
 
 const jsonResponse = (body: unknown, status = 200) => Promise.resolve({
   ok: status >= 200 && status < 300,
@@ -109,6 +109,9 @@ describe('Add form: Auto (from your rules)',()=>{
 
   it('shows which rule applies and saves with Auto',async()=>{withMatchRoute();await openAddForm();fireEvent.change(screen.getByLabelText('Amount'),{target:{value:'300'}});fireEvent.change(screen.getByLabelText('Description'),{target:{value:'Zomato order'}});expect(await screen.findByText('✦ Zomato rule → Food / Dining')).toBeInTheDocument();expect(screen.getByLabelText('Subcategory')).toBeDisabled();expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/merchant-rules/match?text=Zomato%20order&type=EXPENSE'),expect.anything());fireEvent.click(screen.getByRole('button',{name:'Save transaction'}));await waitFor(()=>expect(posts()).toHaveLength(1));expect(JSON.parse(posts()[0][1].body)).toMatchObject({autoCategory:true,categoryId:null,subcategoryId:null,description:'Zomato order',type:'EXPENSE'});});
 
+  it('sends tags together with Auto, and keeps them when Auto is blocked',async()=>{withMatchRoute();await openAddForm();fireEvent.change(screen.getByLabelText('Amount'),{target:{value:'50'}});fireEvent.change(screen.getByLabelText('Description'),{target:{value:'Chai'}});const input=screen.getByLabelText('Tags');fireEvent.change(input,{target:{value:'Goa Trip'}});fireEvent.keyDown(input,{key:'Enter'});await waitFor(()=>expect(screen.getByTestId('auto-category-hint')).toHaveTextContent('No rule matches'));fireEvent.click(screen.getByRole('button',{name:'Save transaction'}));expect(await screen.findByRole('alert')).toHaveTextContent('No rule matches this description yet. Pick a category.');expect(posts()).toHaveLength(0);expect(screen.getByText('#goa-trip')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Description'),{target:{value:'Zomato order'}});expect(await screen.findByText('✦ Zomato rule → Food / Dining')).toBeInTheDocument();fireEvent.click(screen.getByRole('button',{name:'Save transaction'}));await waitFor(()=>expect(posts()).toHaveLength(1));expect(JSON.parse(posts()[0][1].body)).toMatchObject({autoCategory:true,categoryId:null,tags:['goa-trip'],description:'Zomato order'});await waitFor(()=>expect(screen.queryByText('#goa-trip')).not.toBeInTheDocument());});
+
   it('offers Auto only where expense rules apply',async()=>{withMatchRoute();await openAddForm();fireEvent.click(screen.getByRole('tab',{name:'Income'}));await waitFor(()=>expect(screen.getByLabelText('Category')).toHaveValue('salary'));expect(screen.queryByRole('option',{name:'✦ Auto (from your rules)'})).not.toBeInTheDocument();fireEvent.click(screen.getByRole('tab',{name:'Transfer'}));expect(screen.queryByLabelText('Category')).not.toBeInTheDocument();fireEvent.click(screen.getByRole('tab',{name:'Investment'}));await waitFor(()=>expect(screen.getByLabelText('Category')).toHaveValue('__auto__'));});
 });
 
@@ -128,4 +131,45 @@ describe('undo "apply to others"',()=>{
   it('shows an Undo toast and restores the other transactions',async()=>{withUndoRoutes();const toast=await applyToOthers();expect(toast).toHaveTextContent('Updated 2 other Swiggy transactions.');fireEvent.click(within(toast).getByRole('button',{name:'Undo'}));await waitFor(()=>expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/merchant-rules/applications/app1/undo'),expect.objectContaining({method:'POST'})));expect(await screen.findByText('Undone. Restored 1 transaction. 1 transaction changed since then was left as it is.')).toBeInTheDocument();expect(screen.queryByRole('status',{name:'Rule applied'})).not.toBeInTheDocument();});
 
   it('hides the Undo toast after 10 seconds',async()=>{withUndoRoutes();vi.useFakeTimers({shouldAdvanceTime:true});await applyToOthers();act(()=>{vi.advanceTimersByTime(9_000);});expect(screen.getByRole('status',{name:'Rule applied'})).toBeInTheDocument();act(()=>{vi.advanceTimersByTime(1_100);});expect(screen.queryByRole('status',{name:'Rule applied'})).not.toBeInTheDocument();expect(fetch).not.toHaveBeenCalledWith(expect.stringContaining('/undo'),expect.anything());});
+});
+
+describe('tags',()=>{
+  // Adds tags to some transactions, a /tags usage list, a PUT /transactions/:id/tags route and dashboard top tags.
+  function withTagRoutes(){
+    const base=(fetch as any).getMockImplementation();
+    const extraTags:Record<string,string[]>={t2:['goa-trip','friends'],'extra-0':['goa-trip']};
+    (fetch as any).mockImplementation(async(input:RequestInfo|URL,init?:RequestInit)=>{
+      const url=String(input).split('?')[0]; const method=String(init?.method||'GET').toUpperCase();
+      if(url.endsWith('/tags')&&method==='GET')return jsonResponse([{name:'goa-trip',count:2},{name:'friends',count:1}]);
+      if(/\/transactions\/[^/]+\/tags$/.test(url)&&method==='PUT'){const id=url.split('/transactions/')[1].split('/tags')[0];extraTags[id]=JSON.parse(String(init?.body)).tags;return jsonResponse({ok:true,id,tags:extraTags[id]});}
+      if((url.endsWith('/transactions')||url.endsWith('/review'))&&method==='GET'){const items=await (await base(input,init)).json();return jsonResponse(items.map((tx:any)=>({...tx,tags:extraTags[tx.id]||tx.tags||[]})));}
+      if(url.endsWith('/dashboard')&&method==='GET'){const dashboard=await (await base(input,init)).json();return jsonResponse({...dashboard,topTags:[{name:'goa-trip',count:2,spent:900}]});}
+      return base(input,init);
+    });
+  }
+
+  it('normalizes tags like the Worker',()=>{expect(normalizeTag('  #Goa Trip ')).toBe('goa-trip');expect(normalizeTag('Q4 -- offsite!')).toBe('q4-offsite');expect(normalizeTag('#')).toBe('');expect(normalizeTag('a'.repeat(40))).toHaveLength(32);});
+
+  it('adds tag chips with autocomplete on the Add form and sends them with the transaction',async()=>{withTagRoutes();render(<App/>);await screen.findByText(/Make your money/i);fireEvent.click(screen.getByRole('button',{name:'Add transaction'}));fireEvent.change(screen.getByLabelText('Amount'),{target:{value:'450'}});fireEvent.change(screen.getByLabelText('Description'),{target:{value:'Beach shack'}});fireEvent.change(screen.getByLabelText('Category'),{target:{value:'food'}});const input=screen.getByLabelText('Tags');
+    fireEvent.change(input,{target:{value:'#Work Trip'}});fireEvent.keyDown(input,{key:'Enter'});expect(screen.getByText('#work-trip')).toBeInTheDocument();expect(input).toHaveValue('');
+    fireEvent.change(input,{target:{value:'Work-trip,'}});expect(screen.getAllByText('#work-trip')).toHaveLength(1);
+    fireEvent.change(input,{target:{value:'go'}});fireEvent.click(await screen.findByRole('button',{name:'Use tag goa-trip'}));expect(screen.getByText('#goa-trip')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button',{name:'Remove tag work-trip'}));expect(screen.queryByText('#work-trip')).not.toBeInTheDocument();
+    fireEvent.change(input,{target:{value:'Birthday'}});fireEvent.blur(input);
+    fireEvent.click(screen.getByRole('button',{name:'Save transaction'}));
+    await waitFor(()=>expect(fetch).toHaveBeenCalledWith(expect.stringMatching(/\/transactions$/),expect.objectContaining({method:'POST',body:expect.stringContaining('"tags":["goa-trip","birthday"]')})));const body=JSON.parse((fetch as any).mock.calls.find(([url,init]:[string,RequestInit])=>String(url).endsWith('/transactions')&&init?.method==='POST')[1].body);expect(body).toMatchObject({categoryId:'food',subcategoryId:'dining'});expect(body.autoCategory).toBeUndefined();});
+
+  it('saves tags from a Review card',async()=>{withTagRoutes();render(<App/>);await openTab('Review');const card=(await screen.findByText('Swiggy')).closest('.review-card') as HTMLElement;const input=within(card).getByLabelText('Tags for Swiggy');fireEvent.change(input,{target:{value:'Reimbursable'}});fireEvent.keyDown(input,{key:'Enter'});expect(within(card).getByText('#reimbursable')).toBeInTheDocument();
+    await waitFor(()=>expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/transactions/t3/tags'),expect.objectContaining({method:'PUT',body:JSON.stringify({tags:['reimbursable']})})));
+    fireEvent.click(within(card).getByRole('button',{name:'Remove tag reimbursable'}));
+    await waitFor(()=>expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/transactions/t3/tags'),expect.objectContaining({method:'PUT',body:JSON.stringify({tags:[]})})));});
+
+  it('shows tags on transactions, filters by a tapped tag or the tag select, and exports the filtered tag',async()=>{withTagRoutes();render(<App/>);await openTab('Transactions');const toit=(await screen.findByText('TOIT')).closest('.transaction-card') as HTMLElement;expect(within(toit).getByText('#friends')).toBeInTheDocument();
+    fireEvent.click(within(toit).getByRole('button',{name:'Filter by tag goa-trip'}));
+    expect(screen.getByLabelText('Filter by tag')).toHaveValue('goa-trip');expect(screen.getByText('TOIT')).toBeInTheDocument();expect(screen.getByText('Merchant 0')).toBeInTheDocument();expect(screen.queryByText('Employer')).not.toBeInTheDocument();expect(screen.queryByText(/Page 1 of/)).not.toBeInTheDocument();
+    expect(screen.getByRole('link',{name:/Export CSV/i})).toHaveAttribute('href',expect.stringContaining('/transactions/export.csv?tag=goa-trip'));
+    fireEvent.change(screen.getByLabelText('Filter by tag'),{target:{value:'friends'}});expect(screen.queryByText('Merchant 0')).not.toBeInTheDocument();expect(screen.getByText('TOIT')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button',{name:'Clear tag filter'}));expect(screen.getByText('Employer')).toBeInTheDocument();});
+
+  it('opens Transactions filtered by a tag from the Home top tags',async()=>{withTagRoutes();render(<App/>);const top=await screen.findByRole('region',{name:'Top tags'});expect(within(top).getByText('₹900')).toBeInTheDocument();fireEvent.click(within(top).getByRole('button',{name:'Show transactions tagged goa-trip'}));expect(await screen.findByLabelText('Filter by tag')).toHaveValue('goa-trip');expect(screen.queryByText('Employer')).not.toBeInTheDocument();});
 });
