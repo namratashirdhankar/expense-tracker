@@ -8,7 +8,7 @@
     "build": "npm --workspace apps/web run build",
     "build:web": "npm --workspace apps/web run build",
     "check:worker": "npm --workspace apps/worker run check",
-    "deploy:cloudflare": "npm run build:web && npm --workspace apps/worker run deploy && npm --workspace apps/worker run db:migrate:remote",
+    "deploy:cloudflare": "npm run build:web && npm --workspace apps/worker run db:migrate:remote && npm --workspace apps/worker run deploy",
     "db:d1:local": "npm --workspace apps/worker run db:migrate:local",
     "db:d1:remote": "npm --workspace apps/worker run db:migrate:remote"
   }

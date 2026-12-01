@@ -1,4 +1,5 @@
 import app from './main';
+import { agentRequest, cleanupAgentData } from './agent';
 
 interface Env {
   DB: D1Database;
@@ -6,6 +7,8 @@ interface Env {
   GOOGLE_CLIENT_ID: string;
   GOOGLE_CLIENT_SECRET: string;
   TOKEN_ENCRYPTION_KEY: string;
+  OPENAI_API_KEY?: string;
+  OPENAI_MODEL?: string;
 }
 
 type Row = Record<string, any>;
@@ -253,11 +256,18 @@ function csvCell(value: unknown) {
 }
 
 export default {
+  // Daily Cron Trigger (wrangler.jsonc "triggers.crons"): enforce assistant data retention.
+  async scheduled(_controller: unknown, env: Env): Promise<void> {
+    const result = await cleanupAgentData(env.DB);
+    console.log('Agent retention cleanup', JSON.stringify(result));
+  },
+
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     const path = url.pathname;
 
-    const intercepted = path === '/bootstrap'
+    const intercepted = path === '/agent/chat' || path === '/agent/confirm'
+      || path === '/bootstrap'
       || path === '/dashboard'
       || path === '/transactions'
       || path === '/transactions/export.csv'
@@ -273,6 +283,7 @@ export default {
     try {
       const userId = await userIdForRequest(request, env);
       if (!userId) return json({ error: 'Authentication required' }, 401);
+      if (path === '/agent/chat' || path === '/agent/confirm') return await agentRequest(request, env, userId);
 
       if (request.method === 'GET' && path === '/bootstrap') {
         const [user, categories, accounts, friends, auth] = await Promise.all([

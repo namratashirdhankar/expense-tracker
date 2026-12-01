@@ -235,7 +235,7 @@ function App() {
   const initial = boot.user.name?.trim()?.[0]?.toUpperCase() || 'U';
   return <div className="app-shell">
     <div className="blob blob-a" /><div className="blob blob-b" /><div className="blob blob-c" />
-    <header className="brandbar"><div className="brand-copy"><div className="brand">Expense<span>Pilot</span></div><div className="tagline">Small spends. Brighter tomorrows.</div></div><div className="header-actions"><button className="sync-button" type="button" onClick={()=>void syncEmail(false)} disabled={syncing} aria-label="Sync bank transactions from Gmail">{syncing?'↻ Syncing…':'↻ Sync'}</button><div className="avatar" title={boot.user.name}>{initial}</div></div></header>
+    <header className="brandbar"><div className="brand-copy"><div className="brand">Expense<span>Pilot</span></div><div className="tagline">Small spends. Brighter tomorrows.</div></div><div className="header-actions"><button className="assistant-button" type="button" onClick={()=>setTab('chat')} aria-label="Open AI assistant" title="AI assistant">💬<span>Ask AI</span></button><button className="sync-button" type="button" onClick={()=>void syncEmail(false)} disabled={syncing} aria-label="Sync bank transactions from Gmail">{syncing?'↻ Syncing…':'↻ Sync'}</button><div className="avatar" title={boot.user.name}>{initial}</div></div></header>
     {(status || error) && <div className={'app-status '+(error?'error':'')} role="status"><span>{error || status}</span><button type="button" aria-label="Dismiss message" onClick={()=>{setStatus('');setError('')}}>×</button></div>}
     <main className="screen">
       {tab==='home'&&<Home boot={boot} dashboard={dashboard} onReview={()=>setTab('review')} onAdd={()=>setTab('add')} onTransactions={()=>setTab('transactions')} onSaveLimit={saveLimit} savingLimit={savingLimit}/>} 
@@ -246,7 +246,6 @@ function App() {
       {tab==='categories'&&<Categories categories={boot.categories} onCreated={categoryCreated}/>} 
     </main>
     <nav className="bottom-nav six-nav" aria-label="Main navigation">
-      <Nav active={false} icon="💬" label="Chat" onClick={()=>setTab('chat')}/>
       <Nav active={tab==='home'} icon="⌂" label="Home" onClick={()=>setTab('home')}/><Nav active={tab==='transactions'} icon="↕" label="Transactions" onClick={()=>setTab('transactions')}/><Nav active={tab==='review'} icon="▤" label="Review" badge={review.length||dashboard.pending} onClick={()=>setTab('review')}/><button className="fab" aria-label="Add transaction" onClick={()=>setTab('add')}>＋</button><Nav active={tab==='friends'} icon="♟" label="Friends" onClick={()=>setTab('friends')}/><Nav active={tab==='categories'} icon="◫" label="Categories" onClick={()=>setTab('categories')}/>
     </nav>
   </div>;
