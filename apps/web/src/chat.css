@@ -3,3 +3,52 @@
 
 }
 .chat-scope .chat-back { border: 2px solid #1c4036; border-radius: 10px; background: #fff9ee; color: #1c4036; width: 34px; height: 34px; font-size: 20px; cursor: pointer; }
+.chat-scope .message-body { min-width: 0; overflow-wrap: anywhere; }
+.chat-scope .message p { white-space: pre-wrap; }
+.chat-scope .action-review { border: 2px solid #1c4036; border-radius: 18px; background: #fff; padding: 18px; box-shadow: 3px 3px 0 #1c4036; min-width: 0; }
+.chat-scope .action-review h2 { margin: 6px 0 14px; font-size: 20px; }
+.chat-scope .action-review p { font-size: 13px; line-height: 1.5; }
+.chat-scope .deletion-review { border-color: #a23241; background: #fff4f4; }
+.chat-scope .action-details { margin: 0 0 16px; display: grid; gap: 8px; font-size: 13px; }
+.chat-scope .action-details > div { display: grid; grid-template-columns: 90px minmax(0, 1fr); gap: 10px; }
+.chat-scope .action-details dt { color: #63726c; }
+.chat-scope .action-details dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; white-space: pre-wrap; }
+.chat-scope .target-transaction { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 6px 12px; border-bottom: 1px dashed #b3b9b5; padding: 0 0 12px; margin-bottom: 12px; font-size: 13px; }
+.chat-scope .target-transaction strong { overflow-wrap: anywhere; }
+.chat-scope .target-transaction small { grid-column: 1 / -1; color: #63726c; font-size: 11px; overflow-wrap: anywhere; }
+.chat-scope .target-transaction p { grid-column: 1 / -1; margin: 0; }
+.chat-scope .approval-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+.chat-scope .approval-buttons button, .chat-scope .chat-error button, .chat-scope .transaction-card button { border: 2px solid #1c4036; border-radius: 10px; padding: 10px 14px; background: #c9eed8; color: #183b32; font-size: 13px; font-weight: 700; }
+.chat-scope .approval-buttons button + button { background: #fff9ee; }
+.chat-scope .deletion-review .approval-buttons button:first-child { background: #a23241; border-color: #a23241; color: #fff; }
+.chat-scope button:disabled { cursor: not-allowed; opacity: .5; }
+.chat-scope .chat-error { padding: 12px 14px; border: 1px solid #a23241; border-radius: 12px; background: #fff4f4; font-size: 13px; line-height: 1.5; }
+.chat-scope .chat-error p { margin: 0 0 8px; }
+.chat-scope .review-hint { color: #63726c; font-size: 12px; line-height: 1.5; }
+.chat-scope .transaction-card { grid-template-columns: minmax(0,1fr) auto; min-width: 0; }
+.chat-scope .transaction-card button { grid-column: 1 / -1; }
+.chat-scope .composer input:disabled { background: #f1eee7; }
+.chat-scope button:focus-visible, .chat-scope input:focus-visible { outline: 3px solid #b66ce8; outline-offset: 3px; }
+@media (max-width: 420px) { .chat-scope .action-review { padding: 14px; } .chat-scope .action-details > div { grid-template-columns: 80px minmax(0, 1fr); } .chat-scope .chat-hero h1 { font-size: 30px; } .chat-scope .hero-sticker { font-size: 34px; } }
+.chat-scope .chat-header .status { margin-left: auto; }
+.chat-scope .chat-notice { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; margin: 0 0 18px; padding: 12px 14px; border: 2px solid #1c4036; border-radius: 16px; background: #ffe58b; box-shadow: 3px 3px 0 #1c4036; font-size: 13px; line-height: 1.45; }
+.chat-scope .chat-notice p { margin: 0; flex: 1 1 240px; }
+.chat-scope .chat-notice button { border: 2px solid #1c4036; border-radius: 10px; padding: 8px 12px; background: #fff9ee; color: #1c4036; font-size: 12px; font-weight: 700; }
+.chat-scope .action-review h2:focus { outline: none; }
+.chat-scope .action-review h2:focus-visible { outline: 3px solid #b66ce8; outline-offset: 3px; border-radius: 6px; }
+.chat-scope .before-value { color: #8a5b63; text-decoration: line-through; font-weight: 500; }
+.chat-scope .arrow { color: #63726c; }
+.chat-scope .after-value { color: #1c4036; font-weight: 700; }
+.chat-scope .deletion-review .eyebrow { color: #a23241; }
+.chat-scope .approval-buttons button.danger { background: #a23241; border-color: #a23241; color: #fff; }
+.chat-scope .approval-buttons button.primary { background: #c9eed8; }
+.chat-scope .composer textarea { width: 100%; min-height: 45px; max-height: 140px; resize: none; border: 0; outline: 0; background: #fffdf7; border-radius: 15px; padding: 13px; font: inherit; font-size: 13px; line-height: 1.4; color: #1c4036; field-sizing: content; }
+.chat-scope .composer textarea:disabled { background: #f1eee7; cursor: not-allowed; }
+.chat-scope .composer textarea:focus-visible { outline: 3px solid #b66ce8; outline-offset: 1px; }
+.chat-scope .composer button { flex: 0 0 45px; align-self: flex-end; height: 45px; }
+.chat-scope .quick-prompts > div { flex-wrap: wrap; overflow-x: visible; }
+.chat-scope .quick-prompts button:nth-child(4) { background: #f5dfeb; }
+.chat-scope .quick-prompts button:nth-child(5) { background: #fff9ee; }
+.chat-scope .quick-prompts button:nth-child(6) { background: #fde2e2; }
+@media (max-width: 420px) { .chat-scope .approval-buttons button { flex: 1 1 100%; } .chat-scope .chat-notice button { width: 100%; } }
+@media (prefers-reduced-motion: reduce) { .chat-scope .typing i { animation: none; } }

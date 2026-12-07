@@ -1,0 +1,13 @@
+# Local Cloudflare Worker configuration. Copy to .dev.vars and keep it private.
+# Existing Google sign-in/Gmail configuration:
+GOOGLE_CLIENT_ID=
+GOOGLE_CLIENT_SECRET=
+TOKEN_ENCRYPTION_KEY=
+
+# Shared agent service base URL (without /expensepilot/chat).
+AGENT_PLATFORM_URL=http://127.0.0.1:3001
+# Generate one random 32+ character secret and use it in BOTH repositories.
+AGENT_SHARED_SECRET=
+
+# Optional legacy assistant, used only when AGENT_PLATFORM_URL is absent.
+OPENAI_API_KEY=

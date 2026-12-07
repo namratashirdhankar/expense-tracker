@@ -149,6 +149,7 @@ test.describe('ExpensePilot real Worker + D1 flows', () => {
     await expect(deleteRule).toBeVisible();
     const deleted = page.waitForResponse(r => r.url().includes('/merchant-rules/') && r.request().method() === 'DELETE' && r.ok());
     await deleteRule.click();
+    await page.getByRole('alertdialog', { name: `Delete the ${merchant} rule?` }).getByRole('button', { name: 'Delete rule' }).click();
     await deleted;
     await expect(deleteRule).toHaveCount(0);
     const remaining = await (await page.request.get('/merchant-rules')).json();
@@ -345,21 +346,22 @@ test.describe('ExpensePilot real Worker + D1 flows', () => {
     expect(Math.max(...tops) - Math.min(...tops)).toBeLessThanOrEqual(20);
     for (const name of ['Home', 'Transactions', 'Review', 'Friends', 'Categories']) await expect(nav.getByRole('button', { name, exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Open AI assistant' }).click();
-    await expect(page.getByRole('heading', { name: /Tell me what/i })).toBeVisible();
+    await expect(page.getByRole('heading', { name: /Your money/i })).toBeVisible();
     await page.getByRole('button', { name: 'Back to dashboard' }).click();
     await waitForHome(page);
   });
 
-  // CI has no OPENAI_API_KEY, so the Worker must answer before calling OpenAI. Never calls the real model.
-  test('assistant shows a friendly error when OpenAI is not configured', async ({ page }) => {
+  // CI has no OPENAI_API_KEY, so the Worker answers in deterministic basic mode. Never calls the real model.
+  test('assistant drafts a simple expense in basic mode when OpenAI is not configured', async ({ page }) => {
     await page.goto('/');
     await waitForHome(page);
     await page.getByRole('button', { name: 'Open AI assistant' }).click();
+    await expect(page.getByText(/assistant isn.t connected yet/).first()).toBeVisible();
     await page.getByLabel('Message the expense assistant').fill('Lunch 250');
     const chatResponse = page.waitForResponse(r => r.url().endsWith('/agent/chat') && r.request().method() === 'POST');
     await page.getByRole('button', { name: 'Send message' }).click();
-    expect((await chatResponse).status()).toBe(503);
-    await expect(page.getByText(/The AI agent is not configured/)).toBeVisible();
+    expect((await chatResponse).status()).toBe(200);
+    await expect(page.getByRole('button', { name: 'Confirm & save' })).toBeVisible();
     await expect(page.getByLabel('Message the expense assistant')).toBeEnabled();
   });
 
@@ -375,5 +377,44 @@ test.describe('ExpensePilot real Worker + D1 flows', () => {
     const confirmForeign = await signedIn.post('/agent/confirm', { data: { draftId: 'does-not-exist' }, headers: { origin: new URL(baseURL!).origin } });
     expect(confirmForeign.status()).toBe(404);
     await signedIn.dispose();
+  });
+
+  test('settles a friend balance partially with undo, sets a category budget, and exports JSON', async ({ page }, testInfo) => {
+    const suffix = `${testInfo.project.name}-${Date.now()}`;
+    const friend = await (await page.request.post('/friends', { data: { name: `Settle ${suffix}` } })).json();
+    const split = await page.request.post('/transactions', { data: { amount: 1000, description: `Settle dinner ${suffix}`, categoryId: 'ci-food', type: 'EXPENSE',
+      split: [{ label: 'Me', amount: 400, isUser: true }, { label: friend.name, amount: 600, friendId: friend.id, isUser: false }] } });
+    expect(split.ok()).toBeTruthy();
+
+    await page.goto('/');
+    await waitForHome(page);
+    await openTab(page, 'Friends');
+    await page.getByRole('button', { name: `Settle up with ${friend.name}`, exact: true }).click();
+    const form = page.getByRole('form', { name: `Settle up with ${friend.name}` });
+    await expect(form.getByLabel('Amount settled')).toHaveValue('600');
+    await form.getByLabel('Amount settled').fill('250');
+    const posted = page.waitForResponse(r => r.url().endsWith(`/friends/${friend.id}/settlements`) && r.request().method() === 'POST' && r.ok());
+    await form.getByRole('button', { name: 'Record settlement' }).click();
+    expect((await (await posted).json()).balance).toBe(350);
+    const card = page.locator('.friend-list article').filter({ hasText: friend.name });
+    await expect(card).toContainText('You are owed ₹350');
+    const toast = page.getByRole('status', { name: 'Settlement recorded' });
+    await expect(toast).toContainText('Recorded ₹250');
+    await toast.getByRole('button', { name: 'Undo' }).click();
+    await expect(card).toContainText('You are owed ₹600');
+
+    await openTab(page, 'Categories');
+    await page.getByRole('button', { name: /budget for Food$/ }).click();
+    await page.getByLabel('Monthly budget for Food').fill('5000');
+    const budgetSaved = page.waitForResponse(r => r.url().endsWith('/categories/ci-food/budget') && r.request().method() === 'PATCH' && r.ok());
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await budgetSaved;
+    await openTab(page, 'Home');
+    await expect(page.getByRole('region', { name: 'Category budgets' }).getByRole('progressbar', { name: 'Food budget used' })).toBeVisible();
+
+    const exported = await page.request.get('/account/export.json');
+    expect(exported.headers()['content-disposition']).toContain('expensepilot-export-');
+    const data = await exported.json();
+    expect(data.friends.some((f: any) => f.id === friend.id && f.balance === 600)).toBe(true);
   });
 });

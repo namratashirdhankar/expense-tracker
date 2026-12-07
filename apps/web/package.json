@@ -6,7 +6,7 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
-    "test": "vitest run --environment jsdom src/App.test.tsx",
+    "test": "vitest run --environment jsdom src/App.test.tsx src/Chat.test.tsx src/Insights.test.tsx src/Tags.test.tsx src/StatementImport.test.tsx",
     "test:e2e": "playwright test"
   },
   "dependencies": {

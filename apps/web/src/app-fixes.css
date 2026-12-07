@@ -50,7 +50,7 @@
 .form-card select,.form-card input{min-width:0}.two-col{grid-template-columns:repeat(2,minmax(0,1fr))}.save-bar{left:auto;right:auto}
 .friend-list article{grid-template-columns:auto 1fr}.friend-list article>div:nth-child(2){min-width:0}
 .category-list article{grid-template-columns:auto 1fr}.category-list article>div:nth-child(2){min-width:0}
-.mini-empty{grid-column:1/-1;text-align:center;padding:16px;color:#6f7c76;font-size:12px}
+.mini-empty{grid-column:1/-1;text-align:center;padding:16px;color:#56645e;font-size:12px}
 .link-button{border:0;background:transparent;color:#174b3b;font-size:11px;font-weight:800;padding:4px}
 
 @media(max-width:420px){

@@ -1,7 +1,14 @@
 import app from './main';
 import { agentRequest, cleanupAgentData } from './agent';
+import { agentPlatformRequest, platformToken } from './agent-platform';
+import { agentToolsRequest } from './agent-tools';
 import { normalizeMerchant } from './merchant';
 import { cleanupRuleApplications, findRule, isMerchantRulesPath, learnFromCategoryChange, merchantRulesRequest } from './merchant-rules';
+import { currentMonth, friendBalanceSql, isUserFeaturesPath, userFeaturesRequest } from './user-features';
+import { istMonthSql } from './ist';
+import { insightsRequest, isInsightsPath } from './insights-routes';
+import { isTagsPath, tagsRequest } from './tags';
+import { isStatementImportPath, statementImportRequest } from './statement-import';
 
 interface Env {
   DB: D1Database;
@@ -11,6 +18,8 @@ interface Env {
   TOKEN_ENCRYPTION_KEY: string;
   OPENAI_API_KEY?: string;
   OPENAI_MODEL?: string;
+  AGENT_PLATFORM_URL?: string;
+  AGENT_SHARED_SECRET?: string;
 }
 
 type Row = Record<string, any>;
@@ -68,31 +77,14 @@ async function categoriesForUser(env: Env, userId: string) {
 async function friendsForUser(env: Env, userId: string) {
   const rows = (await env.DB.prepare(`
     SELECT f.id, f.name, f.email, f.phone, f.avatar_seed AS avatarSeed,
-      COALESCE((
-        SELECT SUM(ts.amount)
-        FROM transaction_splits ts
-        JOIN transactions t ON t.id = ts.transaction_id
-        WHERE ts.friend_id = f.id
-          AND t.user_id = f.user_id
-          AND t.review_status = 'APPROVED'
-          AND t.type = 'FRIEND_EXPENSE'
-          AND t.paid_by_friend_id IS NULL
-      ), 0) - COALESCE((
-        SELECT SUM(us.amount)
-        FROM transactions t
-        JOIN transaction_splits us ON us.transaction_id = t.id AND us.is_user = 1
-        WHERE t.user_id = f.user_id
-          AND t.review_status = 'APPROVED'
-          AND t.type = 'FRIEND_EXPENSE'
-          AND t.paid_by_friend_id = f.id
-      ), 0) AS balance
+      ${friendBalanceSql} AS balance
     FROM friends f
     WHERE f.user_id = ?
     ORDER BY f.name
   `).bind(userId).all<Row>()).results;
 
   return rows.map(row => {
-    const balance = Number(row.balance || 0);
+    const balance = Math.round(Number(row.balance || 0) * 100) / 100;
     return {
       id: row.id,
       name: row.name,
@@ -212,8 +204,20 @@ async function dashboardForUser(env: Env, userId: string) {
   const expenses = Number(summary?.direct_expenses || 0) + Number(shared?.my_expense || 0);
   const investments = Number(summary?.investments || 0);
   const pending = Number(summary?.pending || 0);
-  const storedLimit = await getLimit(env, userId);
-  const budget = storedLimit ?? 80000;
+  // No fallback limit: with none set, budget is null and the app asks the user to set one.
+  const budget = await getLimit(env, userId);
+  // The monthly limit is compared with this month's personal spending (same definition as category budgets).
+  // Month figures use the current IST month and the same definitions as the all-time totals above.
+  const month = currentMonth();
+  const monthRow = await env.DB.prepare(`
+    SELECT COALESCE((SELECT SUM(amount) FROM transactions WHERE user_id = ?1 AND review_status = 'APPROVED' AND type = 'INCOME' AND ${istMonthSql('occurred_at')} = ?2), 0) AS income,
+      COALESCE((SELECT SUM(amount) FROM transactions WHERE user_id = ?1 AND review_status = 'APPROVED' AND type = 'EXPENSE' AND ${istMonthSql('occurred_at')} = ?2), 0)
+      + COALESCE((SELECT SUM(ts.amount) FROM transaction_splits ts JOIN transactions t ON t.id = ts.transaction_id
+          WHERE t.user_id = ?1 AND t.review_status = 'APPROVED' AND t.type = 'FRIEND_EXPENSE' AND ts.is_user = 1 AND ${istMonthSql('t.occurred_at')} = ?2), 0) AS spent
+  `).bind(userId, month).first<Row>();
+  const round2 = (value: number) => Math.round(value * 100) / 100;
+  const monthIncome = round2(Number(monthRow?.income || 0));
+  const monthExpenses = round2(Number(monthRow?.spent || 0));
 
   return {
     income,
@@ -223,8 +227,13 @@ async function dashboardForUser(env: Env, userId: string) {
     receivable,
     payable,
     pending,
+    pendingCount: pending,
     budget,
-    budgetUsedPercent: budget > 0 ? Math.min(100, Math.round((expenses / budget) * 100)) : 0,
+    month,
+    monthIncome,
+    monthExpenses,
+    monthSaved: round2(monthIncome - monthExpenses),
+    budgetUsedPercent: budget && budget > 0 ? Math.min(100, Math.round((monthExpenses / budget) * 100)) : 0,
   };
 }
 
@@ -275,7 +284,18 @@ export default {
     const url = new URL(request.url);
     const path = url.pathname;
 
+    // Browser mutations must originate from this app, including same-site sibling domains.
+    if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method) && !path.startsWith('/agent/tools/')) {
+      const origin = request.headers.get('origin');
+      const fetchSite = request.headers.get('sec-fetch-site');
+      if ((origin && origin !== url.origin) || (!origin && fetchSite && fetchSite !== 'same-origin' && fetchSite !== 'none')) {
+        return json({ error: 'Invalid request origin.' }, 403);
+      }
+    }
+
     const intercepted = path === '/agent/chat' || path === '/agent/confirm'
+      || path === '/agent/status' || path.startsWith('/agent/platform/') || path.startsWith('/agent/tools/')
+      || /^\/agent\/transactions\/[^/]+$/.test(path)
       || path === '/bootstrap'
       || path === '/dashboard'
       || path === '/transactions'
@@ -288,11 +308,60 @@ export default {
       || /^\/review\/[^/]+\/category$/.test(path)
       || isMerchantRulesPath(path);
 
+    // --- Insights: analytics, recurring payments, budget alerts (insights-routes.ts) ---
+    if (isInsightsPath(path)) {
+      try {
+        const userId = await userIdForRequest(request, env);
+        if (!userId) return json({ error: 'Authentication required' }, 401);
+        return await insightsRequest(request, env.DB, userId);
+      } catch (error) {
+        console.error('ExpensePilot insights route failed', error);
+        return json({ error: error instanceof Error ? error.message : 'Unexpected error' }, 500);
+      }
+    }
+    // --- End insights ---
+
+    // --- User features: friend settlements, data export, account deletion, category budgets (user-features.ts) ---
+    if (isUserFeaturesPath(path)) {
+      try {
+        const userId = await userIdForRequest(request, env);
+        if (!userId) return json({ error: 'Authentication required' }, 401);
+        return await userFeaturesRequest(request, env.DB, userId);
+      } catch (error) {
+        console.error('ExpensePilot user feature route failed', error);
+        return json({ error: error instanceof Error ? error.message : 'Unexpected error' }, 500);
+      }
+    }
+    // --- End user features ---
+
+    // --- Tags and CSV statement import (tags.ts, statement-import.ts) ---
+    if (isTagsPath(path) || isStatementImportPath(path)) {
+      try {
+        const userId = await userIdForRequest(request, env);
+        if (!userId) return json({ error: 'Authentication required' }, 401);
+        return isTagsPath(path) ? await tagsRequest(request, env.DB, userId) : await statementImportRequest(request, env.DB, userId);
+      } catch (error) {
+        console.error('ExpensePilot tags/import route failed', error);
+        return json({ error: error instanceof Error ? error.message : 'Unexpected error' }, 500);
+      }
+    }
+    // --- End tags and statement import ---
+
     if (!intercepted) return app.fetch(request, env);
 
     try {
+      // Service tools verify their own delegated credential; browser sessions cannot authorize them.
+      if (path.startsWith('/agent/tools/')) return await agentToolsRequest(request, env);
       const userId = await userIdForRequest(request, env);
       if (!userId) return json({ error: 'Authentication required' }, 401);
+      if (path === '/agent/status' || path.startsWith('/agent/platform/')) return await agentPlatformRequest(request, env, userId);
+      if (/^\/agent\/transactions\/[^/]+$/.test(path)) {
+        if (request.method !== 'GET' || url.search) return json({ error: 'Not found.' }, 404);
+        if (!env.AGENT_SHARED_SECRET || env.AGENT_SHARED_SECRET.length < 32) return json({ error: 'The shared AI agent is not configured.' }, 503);
+        const target = new URL(request.url);
+        target.pathname = path.replace('/agent/transactions/', '/agent/tools/transactions/');
+        return await agentToolsRequest(new Request(target, { headers: { authorization: `Bearer ${await platformToken(userId, env.AGENT_SHARED_SECRET)}` } }), env);
+      }
       if (path === '/agent/chat' || path === '/agent/confirm') return await agentRequest(request, env, userId);
       if (isMerchantRulesPath(path)) return await merchantRulesRequest(request, env.DB, userId);
 

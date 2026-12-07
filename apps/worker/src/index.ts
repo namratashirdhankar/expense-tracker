@@ -490,8 +490,8 @@ async function handleApi(request: Request, env: Env, user: AuthUser): Promise<Re
       }
     }
     const pending = Number((await env.DB.prepare("SELECT COUNT(*) AS count FROM transactions WHERE user_id = ? AND review_status = 'PENDING'").bind(user.id).first<Row>())?.count || 0);
-    const budget = 80000;
-    return json({ income, expenses, investments, saved: income - expenses - investments, receivable, payable: 0, pending, budget, budgetUsedPercent: Math.min(100, Math.round((expenses / budget) * 100)), recent: transactions.slice(0, 6) });
+    // No fake fallback limit: the user sets one (app-main.ts serves the live /dashboard with the stored limit).
+    return json({ income, expenses, investments, saved: income - expenses - investments, receivable, payable: 0, pending, budget: null, budgetUsedPercent: 0, recent: transactions.slice(0, 6) });
   }
 
   if (request.method === 'GET' && path === '/review') {

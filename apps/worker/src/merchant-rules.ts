@@ -41,6 +41,25 @@ export async function findRule(db: D1Database, userId: string, merchantKey: stri
   return { ruleId: rule.id, categoryId: rule.category_id, subcategoryId: rule.subcategory_id || null };
 }
 
+/**
+ * Loads all of the user's usable rules in one query and returns an in-memory matcher with findRule's semantics.
+ * Bulk paths (statement import) use this instead of a query per merchant, keeping D1 queries per request constant.
+ */
+export async function loadRuleMatcher(db: D1Database, userId: string): Promise<(merchantKey: string, type: string) => RuleMatch | null> {
+  const rows = (await db.prepare(`
+    SELECT r.id, r.merchant_key, r.category_id, r.subcategory_id, c.kind
+    FROM merchant_rules r
+    JOIN categories c ON c.id = r.category_id AND c.user_id = r.user_id AND c.archived = 0
+    WHERE r.user_id = ?
+  `).bind(userId).all<Row>()).results;
+  const byKey = new Map(rows.map(rule => [String(rule.merchant_key), rule]));
+  return (merchantKey, type) => {
+    const rule = merchantKey && type !== 'TRANSFER' ? byKey.get(merchantKey) : undefined;
+    if (!rule || !typesForCategoryKind(rule.kind).includes(type)) return null;
+    return { ruleId: rule.id, categoryId: rule.category_id, subcategoryId: rule.subcategory_id || null };
+  };
+}
+
 /** Upsert the rule for this transaction's merchant. Category ownership must already be validated by the caller. */
 export async function upsertRuleForTransaction(db: D1Database, userId: string, tx: Row, categoryId: string, subcategoryId: string | null) {
   if (tx.type === 'TRANSFER') return null;
@@ -141,9 +160,11 @@ export async function applyRuleToOthers(db: D1Database, userId: string, ruleId: 
     db.prepare(`
       UPDATE transactions SET category_id = ?, subcategory_id = ?, category_source = 'rule', updated_at = ?
       WHERE id IN (SELECT value FROM json_each(?)) AND ${where.sql}
+      RETURNING id
     `).bind(rule.category_id, rule.subcategory_id ?? null, stamp, ids, ...where.params),
   ]);
-  const updated = Number(update?.meta?.changes || 0);
+  // Count RETURNING rows, not meta.changes: D1 includes rows changed by triggers (transactions_bump_version).
+  const updated = (update?.results ?? []).length;
   await db.prepare('UPDATE merchant_rule_applications SET updated_count = ? WHERE id = ?').bind(updated, applicationId).run();
   return { updated, applicationId };
 }
@@ -187,8 +208,10 @@ export async function undoRuleApplication(db: D1Database, userId: string, applic
       AND transactions.category_id IS ? AND transactions.subcategory_id IS ? AND transactions.category_source = 'rule'
       AND (p.category_id IS NULL OR EXISTS (SELECT 1 FROM categories c WHERE c.id = p.category_id AND c.user_id = ?))
       AND (p.subcategory_id IS NULL OR EXISTS (SELECT 1 FROM subcategories s WHERE s.id = p.subcategory_id AND s.category_id = p.category_id))
-  `).bind(stamp, app.previous, userId, app.category_id ?? null, app.subcategory_id ?? null, userId).run();
-  const restored = Number(restore.meta?.changes || 0);
+    RETURNING transactions.id
+  `).bind(stamp, app.previous, userId, app.category_id ?? null, app.subcategory_id ?? null, userId).all();
+  // Count RETURNING rows, not meta.changes: D1 includes rows changed by triggers (transactions_bump_version).
+  const restored = restore.results.length;
   const skipped = Math.max(0, total - restored);
   await db.prepare('UPDATE merchant_rule_applications SET restored_count = ?, skipped_count = ? WHERE id = ?').bind(restored, skipped, applicationId).run();
   return { status: 'ok', restored, skipped, alreadyUndone: false };

@@ -75,6 +75,19 @@ describe('undo "apply to others"', () => {
     expect(sqlite.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   });
 
+  it('counts affected rows, not D1 meta.changes inflated by the transactions_bump_version trigger', async () => {
+    // Like D1, the test adapter's meta.changes includes trigger-made changes: one UPDATE row reports 2.
+    tx('z', 'u1', 'Other');
+    expect((await db.prepare("UPDATE transactions SET note = 'x' WHERE id = 'z'").run()).meta.changes).toBe(2);
+    expect(row('z').version).toBe(2);
+
+    const { rule } = await seedApplied();
+    const applied = await applyRuleToOthers(db, 'u1', rule.id);
+    expect(applied!.updated).toBe(3);
+    expect(sqlite.prepare('SELECT updated_count FROM merchant_rule_applications').get()).toEqual({ updated_count: 3 });
+    expect(await undoRuleApplication(db, 'u1', applied!.applicationId!)).toEqual({ status: 'ok', restored: 3, skipped: 0, alreadyUndone: false });
+  });
+
   it('is idempotent: a second undo restores nothing more and reports the first result', async () => {
     const { rule } = await seedApplied();
     const { applicationId } = (await applyRuleToOthers(db, 'u1', rule.id))!;

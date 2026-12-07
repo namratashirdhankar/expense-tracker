@@ -31,7 +31,7 @@ jobs:
         run: npm --workspace apps/web run test
 
       - name: Run Worker unit tests
-        run: npx --prefix apps/web vitest run --root . apps/worker/src/agent.test.ts apps/worker/src/agent-retention.test.ts apps/worker/src/merchant.test.ts apps/worker/src/merchant-rules.test.ts apps/worker/src/merchant-rules-undo.test.ts
+        run: npm run test:worker
 
       - name: Build frontend for same-origin Worker API
         run: npm run build:web

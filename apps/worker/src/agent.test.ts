@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { agentRequest } from './agent';
+import { agentRequest, basicIntent } from './agent';
 
 const url = 'https://example.com';
 function request(path: string, body: unknown, origin = url) {
@@ -76,12 +76,44 @@ describe('expense agent', () => {
     expect((await res.json() as any).text).toContain('Please describe an expense');
     expect(db.batch).not.toHaveBeenCalled();
   });
-  it('reports a missing OpenAI key without calling the model', async () => {
-    const { db } = database(); const fetchSpy = vi.fn(); vi.stubGlobal('fetch', fetchSpy);
-    const res = await agentRequest(request('/agent/chat', { message: 'lunch 100' }), { DB: db }, 'user');
-    expect(res.status).toBe(503);
-    expect((await res.json() as any).error).toContain('not configured');
+  it('uses deterministic basic mode without an OpenAI key and never calls the model', async () => {
+    const { db, statements } = database(); const fetchSpy = vi.fn(); vi.stubGlobal('fetch', fetchSpy);
+    const res = await agentRequest(request('/agent/chat', { message: '₹420 at Swiggy for dinner' }), { DB: db }, 'user');
+    expect(res.status).toBe(200);
+    const body = await res.json() as any;
+    expect(body.draft).toEqual({ id: expect.any(String), amount: 420, description: 'Swiggy for dinner', category: 'Food' });
+    expect(statements.some(s => s.sql.includes('INTO transactions'))).toBe(false);
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+  it('answers unsupported requests in basic mode with friendly guidance instead of an error', async () => {
+    const { db } = database(); vi.stubGlobal('fetch', vi.fn());
+    const res = await agentRequest(request('/agent/chat', { message: 'delete my taxi ride' }), { DB: db }, 'user');
+    expect(res.status).toBe(200);
+    expect((await res.json() as any).text).toContain("isn't connected yet");
+    expect(db.batch).not.toHaveBeenCalled();
+  });
+  it('falls back to basic mode when the model service fails', async () => {
+    const { db } = database(); vi.stubGlobal('fetch', vi.fn(async () => new Response('down', { status: 500 })));
+    const res = await agentRequest(request('/agent/chat', { message: 'spent 250 on coffee' }), { DB: db, OPENAI_API_KEY: 'key' }, 'user');
+    expect(res.status).toBe(200);
+    expect((await res.json() as any).draft).toMatchObject({ amount: 250, description: 'Coffee' });
+  });
+  it('parses spending periods deterministically in India time', () => {
+    const now = new Date('2026-12-07T08:00:00Z');
+    expect(basicIntent('How much did I spend last month?', [], now)).toEqual({ intent: 'summary', start: '2026-11-01', end: '2026-12-01' });
+    expect(basicIntent('total spending this month', [], now)).toEqual({ intent: 'summary', start: '2026-12-01', end: '2026-12-08' });
+    expect(basicIntent('how much today?', [], new Date('2026-12-06T20:00:00Z'))).toEqual({ intent: 'summary', start: '2026-12-07', end: '2026-12-08' });
+    expect(basicIntent('Add Rs. 1,250.50 for groceries', [{ id: 'g', name: 'Groceries' }], now)).toEqual({ intent: 'expense', amount: 1250.5, description: 'Groceries', categoryId: 'g' });
+    expect(basicIntent('hello', [], now)).toEqual({ intent: 'question' });
+  });
+  it('does not create expenses for edits or guess unsupported dates and summaries', () => {
+    const now = new Date('2026-12-07T08:00:00Z');
+    for (const message of ['Delete my ₹500 coffee expense', 'Change lunch to 500', 'Edit 500 rupees at Swiggy',
+      '₹200 for lunch yesterday', 'How much did I spend last 2 years?', 'How much did I spend in June?',
+      'How much did I spend on food last month?', 'How much did I spend from 2026-01-01 to 2026-02-01?',
+      'How much did I spend last 999 days?']) {
+      expect(basicIntent(message, [], now), message).toEqual({ intent: 'question' });
+    }
   });
   it('rejects expired drafts', async () => {
     const { db } = database({ created_at: new Date(Date.now() - 31 * 60000).toISOString(), confirmed_at: null });
