@@ -56,6 +56,17 @@ describe('merchant rules (real migrations, foreign keys on)', () => {
     expect(await findRule(db, 'u1', 'swiggy', 'EXPENSE')).toBeNull(); // archived category
   });
 
+  it('a "both" category pre-fills income as well as spending; an expense category never pre-fills income', async () => {
+    tx('a', 'u1', 'Swiggy');
+    await learnFromCategoryChange(db, 'u1', txRow('a'), 'travel', 'cab');
+    expect(await findRule(db, 'u1', 'swiggy', 'INCOME')).toBeNull();
+    sqlite.exec("UPDATE categories SET kind = 'both' WHERE id = 'travel'");
+    expect(await findRule(db, 'u1', 'swiggy', 'INCOME')).toMatchObject({ categoryId: 'travel', subcategoryId: 'cab' });
+    expect(await findRule(db, 'u1', 'swiggy', 'EXPENSE')).toMatchObject({ categoryId: 'travel' });
+    expect(await findRule(db, 'u1', 'swiggy', 'TRANSFER')).toBeNull();
+    sqlite.exec("UPDATE categories SET kind = 'expense' WHERE id = 'travel'");
+    expect(await findRule(db, 'u1', 'swiggy', 'INCOME')).toBeNull();
+  });
   it('previews and applies to other pending and approved transactions of the merchant only', async () => {
     tx('a', 'u1', 'ZOMATO');
     tx('b', 'u1', 'UPI/DR/412345678901/ZOMATO/YESB/zomato@ybl', { status: 'PENDING' });

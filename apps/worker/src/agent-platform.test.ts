@@ -1,5 +1,8 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { agentPlatformRequest, platformToken } from './agent-platform';
+import { agentToolsRequest } from './agent-tools';
+import { d1, migratedSqlite, type Sqlite } from './test-sqlite-d1';
+import { argsHash } from './write-approvals';
 
 const origin = 'https://expense.example';
 const secret = 'integration-only-secret-with-at-least-32-characters';
@@ -89,3 +92,78 @@ describe('shared agent proxy', () => {
     expect((await agentPlatformRequest(request('/messages', {}), env, 'u1')).status).toBe(502);
   });
 });
+
+describe('write approvals minted from the pending interrupt', () => {
+  let sqlite: Sqlite, db: D1Database;
+  const callId = 'call-create-1';
+  const interruptId = 'interrupt-1';
+  const args = { amount: 123.45, description: 'Lunch', type: 'EXPENSE', occurredAt: '2026-12-07T08:00:00.000Z', categoryId: 'food', subcategoryId: null, accountId: null };
+  const pendingView = (tool = 'create_transaction', pendingArgs: unknown = args) => ({ messages: [], status: 'awaiting_approval', pending: [{ interruptId, callId, tool, args: pendingArgs }] });
+  const approvalRows = () => sqlite.prepare('SELECT user_id, tool, args_hash, consumed_at FROM write_approvals').all();
+  const decide = (body: Record<string, unknown>, conversation = conversationId) => agentPlatformRequest(request('/approvals/' + conversation, body), { ...env, DB: db }, 'u1');
+  beforeEach(() => {
+    sqlite = migratedSqlite(); db = d1(sqlite);
+    sqlite.exec(`INSERT INTO users (id,name,email) VALUES ('u1','One','one@example.com'),('u2','Two','two@example.com');
+      INSERT INTO categories (id,user_id,name,kind) VALUES ('food','u1','Food','expense');`);
+  });
+  afterEach(() => sqlite.close());
+
+  it('mints an approval bound to the pending arguments when the user approves', async () => {
+    const upstream = vi.fn(async (url: string | URL) => String(url).endsWith('/messages') ? Response.json(pendingView()) : Response.json({ ok: true }, { status: 200 }));
+    vi.stubGlobal('fetch', upstream);
+    const response = await decide({ requestId: 'r1', callId, interruptId, approved: true });
+    expect(response.status).toBe(200);
+    expect(String(upstream.mock.calls[0][0])).toBe(`https://agents.example/expensepilot/chat/conversations/${conversationId}/messages`);
+    expect(String(upstream.mock.calls[1][0])).toBe(`https://agents.example/expensepilot/chat/approvals/${conversationId}`);
+    expect(approvalRows()).toEqual([{ user_id: 'u1', tool: 'create_transaction', args_hash: await argsHash('create_transaction', args), consumed_at: null }]);
+  });
+  it('binds the edited arguments when the user changes them before approving', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string | URL) => String(url).endsWith('/messages') ? Response.json(pendingView()) : Response.json({ ok: true })));
+    const edited = { ...args, amount: 200 };
+    await decide({ requestId: 'r2', callId, interruptId, approved: true, args: edited });
+    expect(approvalRows()).toEqual([expect.objectContaining({ args_hash: await argsHash('create_transaction', edited) })]);
+  });
+  it('mints nothing for rejections and read-only tools', async () => {
+    const upstream = vi.fn(async () => Response.json(pendingView()));
+    vi.stubGlobal('fetch', upstream);
+    await decide({ requestId: 'r3', callId, interruptId, approved: false });
+    expect(upstream).toHaveBeenCalledTimes(1);
+    expect(approvalRows()).toEqual([]);
+    vi.stubGlobal('fetch', vi.fn(async (url: string | URL) => String(url).endsWith('/messages') ? Response.json(pendingView('search_transactions', {})) : Response.json({ ok: true })));
+    await decide({ requestId: 'r4', callId, interruptId, approved: true });
+    expect(approvalRows()).toEqual([]);
+  });
+  it('mints nothing for a stale or already-answered decision, and leaves the answer to the agent service', async () => {
+    // The agent answers a stale decision (409) or replays the stored result of an identical retry (200).
+    const upstream = vi.fn(async (url: string | URL) => String(url).endsWith('/messages') ? Response.json(pendingView()) : Response.json({ error: 'approval is no longer pending' }, { status: 409 }));
+    vi.stubGlobal('fetch', upstream);
+    const response = await decide({ requestId: 'r5', callId: 'call-old', interruptId, approved: true });
+    expect(response.status).toBe(409);
+    expect(upstream).toHaveBeenCalledTimes(2);
+    expect(approvalRows()).toEqual([]);
+  });
+  it('fails closed when the pending interrupt cannot be read or the approval store is missing', async () => {
+    const upstream = vi.fn(async () => { throw new Error('network'); });
+    vi.stubGlobal('fetch', upstream);
+    const response = await decide({ requestId: 'r6', callId, interruptId, approved: true });
+    expect(response.status).toBe(502);
+    expect(upstream).toHaveBeenCalledTimes(1);
+    const noStore = await agentPlatformRequest(request('/approvals/' + conversationId, { requestId: 'r7', callId, interruptId, approved: true }), env, 'u1');
+    expect(noStore.status).toBe(503);
+  });
+  it('lets the approved write through the service path once, end to end', async () => {
+    // The agent sends a trimmed description; the user confirmed the untrimmed one. Both must match.
+    const pendingArgs = { ...args, description: '  Lunch  ' };
+    vi.stubGlobal('fetch', vi.fn(async (url: string | URL) => String(url).endsWith('/messages') ? Response.json(pendingView('create_transaction', pendingArgs)) : Response.json({ ok: true })));
+    expect((await decide({ requestId: 'r8', callId, interruptId, approved: true })).status).toBe(200);
+    const token = await platformToken('u1', secret);
+    const send = (operationId: string) => agentToolsRequest(new Request('https://expenses.test/agent/tools/transactions', {
+      method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ ...args, description: 'Lunch', operationId }),
+    }), { DB: db, AGENT_SHARED_SECRET: secret });
+    expect((await send('a'.repeat(64))).status).toBe(201);
+    expect((await send('b'.repeat(64))).status).toBe(403);
+    expect(sqlite.prepare("SELECT COUNT(*) AS n FROM transactions WHERE description = 'Lunch'").get()).toEqual({ n: 1 });
+  });
+});
+

@@ -1,6 +1,9 @@
+import { consumeStatement, findWriteApproval, gateSql } from './write-approvals';
+
 interface AgentToolsEnv { DB: D1Database; AGENT_SHARED_SECRET?: string }
 type Row = Record<string, any>;
 class InputError extends Error { constructor(message: string, public status = 400) { super(message); } }
+class WriteApprovalError extends Error {}
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
 const encoder = new TextEncoder();
 const operationPattern = /^[a-f0-9]{64}$/;
@@ -126,6 +129,11 @@ function integer(value: string | null, fallback: number, min: number, max: numbe
   if (!/^\d+$/.test(value) || Number(value) < min || Number(value) > max) throw new InputError('Invalid pagination.');
   return Number(value);
 }
+// Approval is required for every write: a missing, expired, used, mismatched or foreign approval stops the write here.
+function requireApproval(id: string | null): string {
+  if (!id) throw new WriteApprovalError();
+  return id;
+}
 async function hash(value: string): Promise<string> {
   return [...new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(value)))].map(n => n.toString(16).padStart(2, '0')).join('');
 }
@@ -180,17 +188,25 @@ export async function agentToolsRequest(request: Request, env: AgentToolsEnv): P
     const receipt = await db.prepare('SELECT fingerprint,status,result FROM agent_transaction_operations WHERE user_id = ? AND operation_id = ?').bind(user, input.operationId).first<Row>();
     if (receipt) return receipt.fingerprint === fingerprint ? json(JSON.parse(receipt.result), receipt.status) : json({ error: 'Operation ID was already used for another request.' }, 409);
     const now = new Date().toISOString();
-    let mutation: D1PreparedStatement, result: Row, status: number;
-    const gate = 'EXISTS (SELECT 1 FROM agent_transaction_operations WHERE user_id = ? AND operation_id = ? AND fingerprint = ? AND status = 0)';
-    const gateArgs = [user, input.operationId, fingerprint];
+    // Every write needs a live approval the user confirmed for these exact arguments (write-approvals.ts).
+    const tool = method === 'POST' ? 'create_transaction' : method === 'PATCH' ? 'update_transaction' : 'delete_transaction';
+    const approvalArgs: Row = { ...(targetId ? { id: targetId } : {}), ...input };
+    delete approvalArgs.operationId; delete approvalArgs.confirm;
+    // Checked after validation, right before the write, so input errors still explain themselves.
+    const approvalId = async () => await findWriteApproval(db, user, tool, approvalArgs);
+    const approvalNow = Date.now();
+    let mutation: D1PreparedStatement, result: Row, status: number, approved: string;
+    const gate = `EXISTS (SELECT 1 FROM agent_transaction_operations WHERE user_id = ? AND operation_id = ? AND fingerprint = ? AND status = 0) AND ${gateSql}`;
+    const gateArgs = () => [user, input.operationId, fingerprint, approved, input.operationId];
     if (method === 'POST') {
       if (!plainTypes.includes(input.type)) throw new InputError('Only expense, income and investment creation is supported.');
       if (!('amount' in input) || !('description' in input) || !('occurredAt' in input)) throw new InputError('Provide amount, description and occurredAt.');
       const value = { categoryId: null, subcategoryId: null, accountId: null, note: null, ...changes(input), type: input.type };
       await references(db, user, value);
+      approved = await requireApproval(await approvalId());
       const id = crypto.randomUUID();
       mutation = db.prepare(`INSERT INTO transactions (id,user_id,amount,currency,type,review_status,description,occurred_at,category_id,subcategory_id,account_id,note,created_at,updated_at,version)
-        SELECT ?,?,?,'INR',?,'APPROVED',?,?,?,?,?,?,?,?,1 WHERE ${gate}`).bind(id, user, value.amount, value.type, value.description, value.occurredAt, value.categoryId, value.subcategoryId, value.accountId, value.note, now, now, ...gateArgs);
+        SELECT ?,?,?,'INR',?,'APPROVED',?,?,?,?,?,?,?,?,1 WHERE ${gate}`).bind(id, user, value.amount, value.type, value.description, value.occurredAt, value.categoryId, value.subcategoryId, value.accountId, value.note, now, now, ...gateArgs());
       result = { id, ...value, currency: 'INR', reviewStatus: 'APPROVED', version: 1, updatedAt: now }; status = 201;
     } else {
       if (!Number.isSafeInteger(input.version) || input.version < 1) throw new InputError('Provide the current transaction version.');
@@ -200,7 +216,8 @@ export async function agentToolsRequest(request: Request, env: AgentToolsEnv): P
       if (!plainTypes.includes(row.type) || await db.prepare('SELECT id FROM transaction_splits WHERE transaction_id = ? LIMIT 1').bind(targetId).first()) throw new InputError('Editing or deleting split expenses and transfers through chat is not supported.');
       if (row.version !== input.version) return json({ error: 'Transaction changed. Retrieve it again before approving.' }, 409);
       if (method === 'DELETE') {
-        mutation = db.prepare(`DELETE FROM transactions WHERE id = ? AND user_id = ? AND version = ? AND ${gate}`).bind(targetId, user, input.version, ...gateArgs);
+        approved = await requireApproval(await approvalId());
+        mutation = db.prepare(`DELETE FROM transactions WHERE id = ? AND user_id = ? AND version = ? AND ${gate}`).bind(targetId, user, input.version, ...gateArgs());
         result = { id: targetId, deleted: true }; status = 200;
       } else {
         const patch = changes(input);
@@ -209,23 +226,26 @@ export async function agentToolsRequest(request: Request, env: AgentToolsEnv): P
         // Clearing or replacing a category does not silently retain a subcategory from another parent.
         if ('categoryId' in patch && !('subcategoryId' in patch) && patch.categoryId !== row.category_id) value.subcategoryId = null;
         await references(db, user, value);
+        approved = await requireApproval(await approvalId());
         mutation = db.prepare(`UPDATE transactions SET amount = ?,description = ?,occurred_at = ?,category_id = ?,subcategory_id = ?,account_id = ?,note = ?,category_source = 'user',updated_at = ?,version = version + 1 WHERE id = ? AND user_id = ? AND version = ? AND ${gate}`)
-          .bind(value.amount, value.description, value.occurredAt, value.categoryId, value.subcategoryId, value.accountId, value.note, now, targetId, user, input.version, ...gateArgs);
+          .bind(value.amount, value.description, value.occurredAt, value.categoryId, value.subcategoryId, value.accountId, value.note, now, targetId, user, input.version, ...gateArgs());
         result = { id: targetId, amount: value.amount, description: value.description, type: value.type, currency: value.currency, reviewStatus: value.reviewStatus, occurredAt: value.occurredAt, categoryId: value.categoryId, subcategoryId: value.subcategoryId, accountId: value.accountId, note: value.note, version: input.version + 1, updatedAt: now }; status = 200;
       }
     }
     // D1 batches are atomic. A retry cannot re-run a closed operation, even after the transaction is deleted.
     await db.batch([
       db.prepare('INSERT INTO agent_transaction_operations (user_id,operation_id,fingerprint,created_at) VALUES (?,?,?,?) ON CONFLICT(user_id,operation_id) DO NOTHING').bind(user, input.operationId, fingerprint, now),
+      consumeStatement(db, approved!, user, input.operationId, approvalNow),
       mutation,
       db.prepare(`UPDATE agent_transaction_operations SET status = CASE WHEN changes() = 1 THEN ? ELSE 409 END,
         result = CASE WHEN changes() = 1 THEN ? ELSE ? END WHERE user_id = ? AND operation_id = ? AND fingerprint = ? AND status = 0`)
-        .bind(status, JSON.stringify(result), JSON.stringify({ error: 'Transaction changed. Retrieve it again before approving.' }), ...gateArgs),
+        .bind(status, JSON.stringify(result), JSON.stringify({ error: 'Transaction changed or approval expired. Retrieve it again before approving.' }), ...gateArgs().slice(0, 3)),
     ]);
     const stored = await db.prepare('SELECT fingerprint,status,result FROM agent_transaction_operations WHERE user_id = ? AND operation_id = ?').bind(user, input.operationId).first<Row>();
     return stored?.fingerprint === fingerprint ? json(JSON.parse(stored.result), stored.status) : json({ error: 'Operation ID was already used for another request.' }, 409);
   } catch (error) {
     if (error instanceof InputError) return json({ error: error.message }, error.status);
+    if (error instanceof WriteApprovalError) return json({ error: 'Confirm this change in ExpensePilot before it can be saved.' }, 403);
     console.error('Shared agent business operation failed');
     return json({ error: 'Transaction operation failed.' }, 500);
   }

@@ -7,7 +7,7 @@ import { cleanupRuleApplications, findRule, isMerchantRulesPath, learnFromCatego
 import { currentMonth, friendBalanceSql, isUserFeaturesPath, userFeaturesRequest } from './user-features';
 import { istMonthSql } from './ist';
 import { insightsRequest, isInsightsPath } from './insights-routes';
-import { isTagsPath, tagsRequest } from './tags';
+import { isTagsPath, tagsRequest, topTagSpend } from './tags';
 import { isStatementImportPath, statementImportRequest } from './statement-import';
 
 interface Env {
@@ -234,6 +234,7 @@ async function dashboardForUser(env: Env, userId: string) {
     monthExpenses,
     monthSaved: round2(monthIncome - monthExpenses),
     budgetUsedPercent: budget && budget > 0 ? Math.min(100, Math.round((monthExpenses / budget) * 100)) : 0,
+    topTags: await topTagSpend(env.DB, userId),
   };
 }
 
@@ -263,8 +264,11 @@ async function friendOwnedByUser(env: Env, userId: string, friendId: string) {
   return env.DB.prepare('SELECT id, name FROM friends WHERE id = ? AND user_id = ?').bind(friendId, userId).first<Row>();
 }
 
-function csvCell(value: unknown) {
-  const text = value == null ? '' : String(value);
+// Spreadsheets run cells that start with = + - @ tab or CR as formulas. Prefix those with an apostrophe (OWASP),
+// then quote the cell so commas and newlines stay inside it.
+export function csvCell(value: unknown) {
+  let text = value == null ? '' : String(value);
+  if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
   return `"${text.replaceAll('"', '""')}"`;
 }
 

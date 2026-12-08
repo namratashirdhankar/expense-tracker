@@ -40,3 +40,11 @@ button.tag-chip{cursor:pointer;font-family:inherit}
 .tx-tags .inline-error,.tag-spending .inline-error{color:#9d2d3e;font-size:11px}
 .form-card .tag-input-wrap{margin-bottom:13px}
 .form-card .tag-input-wrap label.tag-input-label{margin:0}
+.top-tags{background:#fff;border:1px solid #f0e6d8;border-radius:27px;padding:14px 15px;box-shadow:0 14px 34px rgba(64,48,17,.07);min-width:0}
+.top-tags small{color:#76827d;font-size:10px}
+.top-tags ul{list-style:none;margin:8px 0 0;padding:0}
+.top-tags li{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:8px;align-items:center;padding:7px 0;border-bottom:1px solid #eee7de}
+.top-tags li:last-child{border:0}
+.top-tags li span{color:#76827d;font-size:10px}
+.top-tags li b{font-size:12px}
+.top-tags .tag-chip{justify-self:start}

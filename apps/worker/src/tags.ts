@@ -68,45 +68,72 @@ export async function listTags(db: D1Database, userId: string) {
   return { tags: tags.results.map(t => ({ id: String(t.id), name: String(t.name), count: Number(t.count) || 0 })), assignments };
 }
 
-/** Returns the ids of the named tags, creating missing ones. Names must already be normalized. */
-async function ensureTags(db: D1Database, userId: string, names: string[]) {
+/** Ids of the named tags that already exist for this user. Names must already be normalized. */
+async function existingTagIds(db: D1Database, userId: string, names: string[]) {
   if (!names.length) return new Map<string, string>();
   const existing = (await db.prepare(`SELECT id, name FROM tags WHERE user_id = ? AND name IN (${names.map(() => '?').join(',')})`)
     .bind(userId, ...names).all<Row>()).results;
-  const ids = new Map(existing.map(row => [String(row.name), String(row.id)]));
-  const missing = names.filter(name => !ids.has(name));
-  if (missing.length) {
-    const total = await db.prepare('SELECT COUNT(*) AS n FROM tags WHERE user_id = ?').bind(userId).first<Row>();
-    if (Number(total?.n || 0) + missing.length > MAX_TAGS_PER_USER) throw new TagLimitError();
-    const now = new Date().toISOString();
-    await db.batch(missing.map(name => db.prepare('INSERT OR IGNORE INTO tags (id, user_id, name, created_at) VALUES (?, ?, ?, ?)')
-      .bind(crypto.randomUUID(), userId, name, now)));
-    const created = (await db.prepare(`SELECT id, name FROM tags WHERE user_id = ? AND name IN (${missing.map(() => '?').join(',')})`)
-      .bind(userId, ...missing).all<Row>()).results;
-    for (const row of created) ids.set(String(row.name), String(row.id));
-  }
-  return ids;
+  return new Map(existing.map(row => [String(row.name), String(row.id)]));
 }
 
 class TagLimitError extends Error {
   constructor() { super(`You can have at most ${MAX_TAGS_PER_USER} tags. Delete some unused tags first.`); }
 }
 
-/** Replaces the tags of a transaction the user owns. Returns null when the transaction is not theirs. */
+/**
+ * Replaces the tags of a transaction the user owns. Returns null when the transaction is not theirs.
+ *
+ * The limit check and the tag inserts run in one D1 batch, which is atomic. Each new tag is inserted only while the
+ * user is below MAX_TAGS_PER_USER, so concurrent requests cannot both pass a stale count. A tag refused by the limit
+ * leaves a link pointing at a tag that does not exist, which breaks the foreign key and rolls back the whole batch,
+ * including the removal of the old tags.
+ */
 export async function setTransactionTags(db: D1Database, userId: string, transactionId: string, names: string[]) {
   const tx = await db.prepare('SELECT id FROM transactions WHERE id = ? AND user_id = ?').bind(transactionId, userId).first<Row>();
   if (!tx) return null;
-  const ids = await ensureTags(db, userId, names);
+  const ids = await existingTagIds(db, userId, names);
+  const missing = names.filter(name => !ids.has(name));
+  const created = new Map(missing.map(name => [name, crypto.randomUUID()]));
   const now = new Date().toISOString();
-  await db.batch([
-    db.prepare('DELETE FROM transaction_tags WHERE transaction_id = ? AND user_id = ?').bind(transactionId, userId),
-    ...names.map(name => db.prepare('INSERT OR IGNORE INTO transaction_tags (transaction_id, tag_id, user_id, created_at) VALUES (?, ?, ?, ?)')
-      .bind(transactionId, ids.get(name), userId, now)),
-  ]);
+  try {
+    await db.batch([
+      db.prepare('DELETE FROM transaction_tags WHERE transaction_id = ? AND user_id = ?').bind(transactionId, userId),
+      ...missing.map(name => db.prepare(`
+        INSERT INTO tags (id, user_id, name, created_at)
+        SELECT ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM tags WHERE user_id = ?) < ?
+      `).bind(created.get(name), userId, name, now, userId, MAX_TAGS_PER_USER)),
+      ...names.map(name => db.prepare('INSERT INTO transaction_tags (transaction_id, tag_id, user_id, created_at) VALUES (?, ?, ?, ?)')
+        .bind(transactionId, ids.get(name) ?? created.get(name), userId, now)),
+    ]);
+  } catch (error) {
+    if (missing.length) {
+      const total = await db.prepare('SELECT COUNT(*) AS n FROM tags WHERE user_id = ?').bind(userId).first<Row>();
+      if (Number(total?.n || 0) >= MAX_TAGS_PER_USER) throw new TagLimitError();
+    }
+    throw error;
+  }
   return names.slice().sort();
 }
 
 /** Spending summary for the transactions carrying one tag (approved only; the user's share of split expenses). */
+/** Approved spending per tag for the Home card (your share of split expenses), biggest first. */
+export async function topTagSpend(db: D1Database, userId: string, limit = 5) {
+  const rows = (await db.prepare(`
+    SELECT g.name, COUNT(t.id) AS count,
+      SUM(CASE WHEN t.type = 'FRIEND_EXPENSE'
+        THEN COALESCE((SELECT SUM(s.amount) FROM transaction_splits s WHERE s.transaction_id = t.id AND s.is_user = 1), t.amount)
+        ELSE t.amount END) AS spent
+    FROM tags g
+    JOIN transaction_tags tt ON tt.tag_id = g.id
+    JOIN transactions t ON t.id = tt.transaction_id AND t.user_id = g.user_id
+    WHERE g.user_id = ? AND t.review_status = 'APPROVED' AND t.type IN ('EXPENSE','FRIEND_EXPENSE')
+    GROUP BY g.id
+    ORDER BY spent DESC, g.name
+    LIMIT ?
+  `).bind(userId, limit).all<Row>()).results;
+  return rows.map(row => ({ name: String(row.name), count: Number(row.count), spent: round2(row.spent) }));
+}
+
 export async function tagSummary(db: D1Database, userId: string, name: string) {
   const tag = await db.prepare('SELECT id, name FROM tags WHERE user_id = ? AND name = ?').bind(userId, name).first<Row>();
   if (!tag) return null;
@@ -166,8 +193,15 @@ export async function tagsRequest(request: Request, db: D1Database, userId: stri
       const body: any = await request.json().catch(() => ({}));
       const name = normalizeTagName(body?.name);
       if (!name) return json({ error: 'Enter a tag name using letters, numbers or dashes.' }, 400);
-      const ids = await ensureTags(db, userId, [name]);
-      return json({ id: ids.get(name), name }, 201);
+      // One statement: the limit check and the insert are atomic. An existing name keeps its id.
+      await db.prepare(`
+        INSERT INTO tags (id, user_id, name, created_at)
+        SELECT ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM tags WHERE user_id = ?) < ?
+        ON CONFLICT(user_id, name) DO NOTHING
+      `).bind(crypto.randomUUID(), userId, name, new Date().toISOString(), userId, MAX_TAGS_PER_USER).run();
+      const tag = await db.prepare('SELECT id FROM tags WHERE user_id = ? AND name = ?').bind(userId, name).first<Row>();
+      if (!tag) throw new TagLimitError();
+      return json({ id: String(tag.id), name }, 201);
     }
 
     const tagMatch = path.match(tagIdPath);

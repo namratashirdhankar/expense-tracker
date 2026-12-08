@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import app from './app-main';
-import { normalizeTagName, parseTagList } from './tags';
+import { MAX_TAGS_PER_USER, normalizeTagName, parseTagList, topTagSpend } from './tags';
 import { d1, migratedSqlite, type Sqlite } from './test-sqlite-d1';
 
 let sqlite: Sqlite;
@@ -108,3 +108,47 @@ describe('tag routes', () => {
     expect((sqlite.prepare("SELECT COUNT(*) AS n FROM transaction_tags WHERE user_id = 'u1'").get() as any).n).toBe(0);
   });
 });
+
+describe('tag limit is enforced atomically', () => {
+  const fill = (count: number) => {
+    const insert = sqlite.prepare('INSERT INTO tags (id,user_id,name,created_at) VALUES (?,?,?,?)');
+    for (let i = 0; i < count; i++) insert.run('filler' + i, 'u1', 'filler-' + i, '2026-11-01T00:00:00Z');
+  };
+  const tagsOf = (transaction: string) => (sqlite.prepare('SELECT g.name FROM transaction_tags tt JOIN tags g ON g.id = tt.tag_id WHERE tt.transaction_id = ? ORDER BY g.name').all(transaction) as { name: string }[]).map(row => row.name);
+  it('rejects a tag beyond the limit and keeps the transaction\'s previous tags', async () => {
+    fill(MAX_TAGS_PER_USER - 1);
+    expect((await call('PUT', '/transactions/a/tags', { tags: ['kept'] })).status).toBe(200);
+    expect(tagsOf('a')).toEqual(['kept']);
+    const refused = await call('PUT', '/transactions/a/tags', { tags: ['over-limit'] });
+    expect(refused.status).toBe(400);
+    expect((await refused.json() as any).error).toMatch(/at most/);
+    expect(tagsOf('a')).toEqual(['kept']);
+    expect((sqlite.prepare("SELECT COUNT(*) AS n FROM tags WHERE user_id = 'u1'").get() as { n: number }).n).toBe(MAX_TAGS_PER_USER);
+  });
+  it('lets only one of two concurrent requests take the last slot', async () => {
+    fill(MAX_TAGS_PER_USER - 1);
+    const results = await Promise.all([call('PUT', '/transactions/a/tags', { tags: ['first'] }), call('PUT', '/transactions/b/tags', { tags: ['second'] })]);
+    expect(results.map(r => r.status).sort()).toEqual([200, 400]);
+    expect((sqlite.prepare("SELECT COUNT(*) AS n FROM tags WHERE user_id = 'u1'").get() as { n: number }).n).toBe(MAX_TAGS_PER_USER);
+  });
+  it('POST /tags refuses a new name at the limit but still returns an existing one', async () => {
+    fill(MAX_TAGS_PER_USER);
+    expect((await call('POST', '/tags', { name: 'brand-new' })).status).toBe(400);
+    const existing = await call('POST', '/tags', { name: 'filler-3' });
+    expect(existing.status).toBe(201);
+    expect(await existing.json()).toEqual({ id: 'filler3', name: 'filler-3' });
+  });
+});
+
+describe('top tags on Home', () => {
+  it('ranks approved spending per tag, using your share of splits, for this user only', async () => {
+    await call('PUT', '/transactions/a/tags', { tags: ['goa-trip'] });
+    await call('PUT', '/transactions/b/tags', { tags: ['goa-trip'] });
+    await call('PUT', '/transactions/c/tags', { tags: ['pending-only'] });
+    expect(await topTagSpend(db, 'u1')).toEqual([{ name: 'goa-trip', count: 2, spent: 1500 }]);
+    expect(await topTagSpend(db, 'u2')).toEqual([]);
+    const dashboard = await (await call('GET', '/dashboard')).json() as any;
+    expect(dashboard.topTags).toEqual([{ name: 'goa-trip', count: 2, spent: 1500 }]);
+  });
+});
+

@@ -365,6 +365,21 @@ test.describe('ExpensePilot real Worker + D1 flows', () => {
     await expect(page.getByLabel('Message the expense assistant')).toBeEnabled();
   });
 
+  // A chat draft is not a transaction: nothing is saved until the user taps Confirm.
+  test('a chat expense is saved only after Confirm', async ({ page }) => {
+    const count = async () => ((await (await page.request.get('/transactions')).json()) as unknown[]).length;
+    await page.goto('/');
+    await waitForHome(page);
+    const before = await count();
+    await page.getByRole('button', { name: 'Open AI assistant' }).click();
+    await page.getByLabel('Message the expense assistant').fill('Lunch 250');
+    await page.getByRole('button', { name: 'Send message' }).click();
+    await expect(page.getByRole('button', { name: 'Confirm & save' })).toBeVisible();
+    expect(await count()).toBe(before);
+    await page.getByRole('button', { name: 'Confirm & save' }).click();
+    await expect.poll(count).toBe(before + 1);
+  });
+
   test('assistant API requires a session and a same-origin request', async ({ playwright, baseURL }) => {
     const anonymous = await playwright.request.newContext({ baseURL });
     const unauthenticated = await anonymous.post('/agent/chat', { data: { message: 'Lunch 250' }, headers: { origin: new URL(baseURL!).origin } });

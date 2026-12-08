@@ -16,10 +16,13 @@ const json = (data: unknown, status = 200) => new Response(JSON.stringify(data),
   headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
 });
 
-// Income categories only apply to income; expense categories to spending. Transfers never get a category.
+// Income categories only apply to income; expense categories to spending; 'both' to either (the same rule the
+// agent's category check uses). Transfers never get a category.
 const EXPENSE_TYPES = ['EXPENSE', 'FRIEND_EXPENSE', 'INVESTMENT'];
 export function typesForCategoryKind(kind: string | null | undefined) {
-  return kind === 'income' ? ['INCOME'] : EXPENSE_TYPES;
+  if (kind === 'income') return ['INCOME'];
+  if (kind === 'both') return [...EXPENSE_TYPES, 'INCOME'];
+  return EXPENSE_TYPES;
 }
 const placeholders = (values: unknown[]) => values.map(() => '?').join(',');
 

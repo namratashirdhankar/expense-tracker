@@ -1,6 +1,7 @@
 import '@testing-library/jest-dom/vitest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { resetTagStore } from './Tags';
 import App from './App';
 
 const jsonResponse = (body: unknown, status = 200) => Promise.resolve({
@@ -332,3 +333,22 @@ describe('formatting helpers',()=>{
     expect(istMonth('2026-10-31T19:00:00Z')).toBe('2026-11');expect(istMonth('2026-10-31T18:00:00Z')).toBe('2026-10');
   });
 });
+
+describe('top tags on Home',()=>{
+  it('shows top tags and opens Transactions filtered by the tag',async()=>{
+    const base=(fetch as any).getMockImplementation();
+    (fetch as any).mockImplementation(async(input:RequestInfo|URL,init?:RequestInit)=>{
+      const url=String(input).split('?')[0];
+      if(url.endsWith('/dashboard')){const dashboard=await (await base(input,init)).json();return jsonResponse({...dashboard,topTags:[{name:'goa-trip',count:2,spent:900}]});}
+      if(url.endsWith('/tags')) return jsonResponse({tags:[{name:'goa-trip',count:2}],assignments:{}});
+      return base(input,init);
+    });
+    resetTagStore();
+    render(<App/>);
+    const top=await screen.findByRole('region',{name:'Top tags'});
+    expect(within(top).getByText('₹900')).toBeInTheDocument();
+    fireEvent.click(within(top).getByRole('button',{name:'Show transactions tagged goa-trip'}));
+    expect(await screen.findByLabelText('Filter by tag')).toHaveValue('goa-trip');
+  });
+});
+

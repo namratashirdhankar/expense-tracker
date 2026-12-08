@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { agentToolsRequest, verifyAgentToken } from './agent-tools';
 import { d1, migratedSqlite, type Sqlite } from './test-sqlite-d1';
+import { APPROVAL_TTL_MS, mintWriteApproval, type WriteTool } from './write-approvals';
 
 const secret = 'test-delegation-secret-with-at-least-32-characters';
 const timestamp = '2026-12-07T08:00:00.000Z';
@@ -14,7 +15,18 @@ async function token(user = 'u1', claims: Record<string, unknown> = {}, keySecre
   return head + '.' + body + '.' + encode(new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(head + '.' + body))));
 }
 function op(n = 1) { return n.toString(16).padStart(64, '0'); }
-async function request(path: string, method = 'GET', body?: unknown, user = 'u1') {
+// Writes need a user-confirmed approval for the exact arguments. By default each write gets one, as the Worker mints
+// it after the user taps Confirm; pass approval = false to test the write without one.
+const toolFor: Record<string, WriteTool> = { POST: 'create_transaction', PATCH: 'update_transaction', DELETE: 'delete_transaction' };
+async function approve(tool: WriteTool, args: Record<string, unknown>, user = 'u1', now = Date.now()) {
+  return mintWriteApproval(db, user, 'conversation-1', 'call-' + crypto.randomUUID(), tool, args, now);
+}
+async function request(path: string, method = 'GET', body?: unknown, user = 'u1', approval = true) {
+  if (approval && method !== 'GET' && body && typeof body === 'object') {
+    const id = path.split('/')[1];
+    const { operationId, confirm, ...fields } = body as Record<string, unknown>;
+    await approve(toolFor[method], { ...(id ? { id } : {}), ...fields }, user);
+  }
   return agentToolsRequest(new Request('https://expenses.test/agent/tools/' + path, { method, headers: { authorization: 'Bearer ' + await token(user), 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) }), { DB: db, AGENT_SHARED_SECRET: secret });
 }
 const create = (overrides: Record<string, unknown> = {}) => ({ operationId: op(), amount: 123.45, description: 'Lunch', type: 'EXPENSE', occurredAt: timestamp, categoryId: 'food', subcategoryId: 'dining', accountId: 'cash', ...overrides });
@@ -168,3 +180,67 @@ describe('shared-agent business APIs (real SQLite/D1 migrations)', () => {
     expect(list.transactions.map((item: any) => item.id)).toEqual(['newer']);
   });
 });
+
+describe('confirmed write approvals', () => {
+  const count = () => (sqlite.prepare("SELECT COUNT(*) AS n FROM transactions WHERE description = 'Lunch'").get() as { n: number }).n;
+  it('requires a confirmed approval for create, update and delete', async () => {
+    transaction('mine');
+    expect((await request('transactions', 'POST', create(), 'u1', false)).status).toBe(403);
+    expect((await request('transactions/mine', 'PATCH', { version: 1, amount: 50, operationId: op(2) }, 'u1', false)).status).toBe(403);
+    expect((await request('transactions/mine', 'DELETE', { version: 1, confirm: true, operationId: op(3) }, 'u1', false)).status).toBe(403);
+    expect(count()).toBe(1);
+    expect(sqlite.prepare("SELECT amount FROM transactions WHERE id = 'mine'").get()).toEqual({ amount: 100 });
+  });
+  it('rejects an approval that was never minted for this operation (forged)', async () => {
+    const response = await request('transactions', 'POST', create(), 'u1', false);
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'Confirm this change in ExpensePilot before it can be saved.' });
+    expect(sqlite.prepare("SELECT COUNT(*) AS n FROM agent_transaction_operations").get()).toEqual({ n: 0 });
+  });
+  it('rejects expired approvals', async () => {
+    await approve('create_transaction', { amount: 123.45, description: 'Lunch', type: 'EXPENSE', occurredAt: timestamp, categoryId: 'food', subcategoryId: 'dining', accountId: 'cash' }, 'u1', Date.now() - APPROVAL_TTL_MS - 1000);
+    expect((await request('transactions', 'POST', create(), 'u1', false)).status).toBe(403);
+    expect(count()).toBe(0);
+  });
+  it('rejects approvals for other arguments', async () => {
+    await approve('create_transaction', { amount: 100, description: 'Lunch', type: 'EXPENSE', occurredAt: timestamp, categoryId: 'food', subcategoryId: 'dining', accountId: 'cash' });
+    expect((await request('transactions', 'POST', create(), 'u1', false)).status).toBe(403);
+    expect(count()).toBe(0);
+  });
+  it('rejects an approval for a different tool', async () => {
+    transaction('mine');
+    await approve('update_transaction', { id: 'mine', version: 1, amount: 50 });
+    expect((await request('transactions', 'POST', create({ amount: 50 }), 'u1', false)).status).toBe(403);
+    expect((await request('transactions/mine', 'DELETE', { version: 1, confirm: true, operationId: op(4) }, 'u1', false)).status).toBe(403);
+    expect(sqlite.prepare("SELECT amount FROM transactions WHERE id = 'mine'").get()).toEqual({ amount: 100 });
+  });
+  it("rejects another user's approval", async () => {
+    await approve('create_transaction', { amount: 123.45, description: 'Lunch', type: 'EXPENSE', occurredAt: timestamp, categoryId: 'food', subcategoryId: 'dining', accountId: 'cash' }, 'u2');
+    expect((await request('transactions', 'POST', create(), 'u1', false)).status).toBe(403);
+    expect(sqlite.prepare("SELECT COUNT(*) AS n FROM transactions WHERE user_id = 'u2'").get()).toEqual({ n: 0 });
+  });
+  it('lets an approved write succeed once and rejects its replay', async () => {
+    await approve('create_transaction', { amount: 123.45, description: 'Lunch', type: 'EXPENSE', occurredAt: timestamp, categoryId: 'food', subcategoryId: 'dining', accountId: 'cash' });
+    const first = await request('transactions', 'POST', create(), 'u1', false);
+    expect(first.status).toBe(201);
+    const id = (await first.json() as any).id;
+    // An exact retry of the same operation returns the original receipt, not a second write.
+    expect((await (await request('transactions', 'POST', create(), 'u1', false)).json() as any).id).toBe(id);
+    expect(count()).toBe(1);
+    // A new operation reusing the consumed approval is rejected.
+    expect((await request('transactions', 'POST', create({ operationId: op(9) }), 'u1', false)).status).toBe(403);
+    expect(count()).toBe(1);
+  });
+  it('consumes an update approval once and rejects a replay that would change the transaction again', async () => {
+    transaction('mine');
+    await approve('update_transaction', { id: 'mine', version: 1, amount: 50 });
+    expect((await request('transactions/mine', 'PATCH', { version: 1, amount: 50, operationId: op(5) }, 'u1', false)).status).toBe(200);
+    expect((await request('transactions/mine', 'PATCH', { version: 2, amount: 60, operationId: op(6) }, 'u1', false)).status).toBe(403);
+    expect(sqlite.prepare("SELECT amount FROM transactions WHERE id = 'mine'").get()).toEqual({ amount: 50 });
+  });
+  it('does not require approval for reads', async () => {
+    transaction('mine');
+    expect((await request('transactions/mine')).status).toBe(200);
+  });
+});
+

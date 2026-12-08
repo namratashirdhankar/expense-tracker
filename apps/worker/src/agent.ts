@@ -159,6 +159,7 @@ export async function cleanupAgentData(db: D1Database, now = new Date()) {
   const [audit, drafts] = await db.batch([
     db.prepare('DELETE FROM agent_audit WHERE created_at < ?').bind(auditCutoff),
     db.prepare('DELETE FROM agent_drafts WHERE created_at < ?').bind(draftCutoff),
+    db.prepare('DELETE FROM write_approvals WHERE expires_at <= ?').bind(now.getTime()),
   ]);
   return { auditDeleted: audit?.meta?.changes ?? 0, draftsDeleted: drafts?.meta?.changes ?? 0 };
 }
