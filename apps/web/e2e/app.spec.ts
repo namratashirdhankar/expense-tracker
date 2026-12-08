@@ -203,8 +203,8 @@ test.describe('ExpensePilot real Worker + D1 flows', () => {
   test('monthly spending limit survives a full reload', async ({ page }) => {
     await page.goto('/');
     await waitForHome(page);
-    await expect(page.getByRole('button', { name: 'Edit limit' })).toBeVisible();
-    await page.getByRole('button', { name: 'Edit limit' }).click();
+    // No limit is set until the user picks one (no made-up default), so the entry point can be either button.
+    await page.getByRole('button', { name: /^(Set a monthly limit|Edit limit)$/ }).first().click();
     await page.getByLabel('Monthly spending limit').fill('65000');
     const saveResponse = page.waitForResponse(r => r.url().endsWith('/settings/monthly-spending-limit') && r.request().method() === 'PATCH' && r.ok());
     await page.getByRole('button', { name: 'Save' }).click();
@@ -344,7 +344,7 @@ test.describe('ExpensePilot real Worker + D1 flows', () => {
     const tops = await nav.locator(':scope > button').evaluateAll(buttons => buttons.map(b => Math.round(b.getBoundingClientRect().top + b.getBoundingClientRect().height / 2)));
     expect(tops).toHaveLength(6);
     expect(Math.max(...tops) - Math.min(...tops)).toBeLessThanOrEqual(20);
-    for (const name of ['Home', 'Transactions', 'Review', 'Friends', 'Categories']) await expect(nav.getByRole('button', { name, exact: true })).toBeVisible();
+    for (const name of [/^Home$/, /^Transactions$/, /^Review/, /^Friends$/, /^Categories$/]) await expect(nav.getByRole('button', { name })).toBeVisible();
     await page.getByRole('button', { name: 'Open AI assistant' }).click();
     await expect(page.getByRole('heading', { name: /Your money/i })).toBeVisible();
     await page.getByRole('button', { name: 'Back to dashboard' }).click();
