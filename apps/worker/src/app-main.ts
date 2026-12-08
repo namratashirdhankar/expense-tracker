@@ -1,5 +1,14 @@
 import app from './main';
 import { agentRequest, cleanupAgentData } from './agent';
+import { agentPlatformRequest, platformToken } from './agent-platform';
+import { agentToolsRequest } from './agent-tools';
+import { normalizeMerchant } from './merchant';
+import { cleanupRuleApplications, findRule, isMerchantRulesPath, learnFromCategoryChange, merchantRulesRequest } from './merchant-rules';
+import { currentMonth, friendBalanceSql, isUserFeaturesPath, userFeaturesRequest } from './user-features';
+import { istMonthSql } from './ist';
+import { insightsRequest, isInsightsPath } from './insights-routes';
+import { isTagsPath, tagsRequest, topTagSpend } from './tags';
+import { isStatementImportPath, statementImportRequest } from './statement-import';
 
 interface Env {
   DB: D1Database;
@@ -9,6 +18,8 @@ interface Env {
   TOKEN_ENCRYPTION_KEY: string;
   OPENAI_API_KEY?: string;
   OPENAI_MODEL?: string;
+  AGENT_PLATFORM_URL?: string;
+  AGENT_SHARED_SECRET?: string;
 }
 
 type Row = Record<string, any>;
@@ -66,31 +77,14 @@ async function categoriesForUser(env: Env, userId: string) {
 async function friendsForUser(env: Env, userId: string) {
   const rows = (await env.DB.prepare(`
     SELECT f.id, f.name, f.email, f.phone, f.avatar_seed AS avatarSeed,
-      COALESCE((
-        SELECT SUM(ts.amount)
-        FROM transaction_splits ts
-        JOIN transactions t ON t.id = ts.transaction_id
-        WHERE ts.friend_id = f.id
-          AND t.user_id = f.user_id
-          AND t.review_status = 'APPROVED'
-          AND t.type = 'FRIEND_EXPENSE'
-          AND t.paid_by_friend_id IS NULL
-      ), 0) - COALESCE((
-        SELECT SUM(us.amount)
-        FROM transactions t
-        JOIN transaction_splits us ON us.transaction_id = t.id AND us.is_user = 1
-        WHERE t.user_id = f.user_id
-          AND t.review_status = 'APPROVED'
-          AND t.type = 'FRIEND_EXPENSE'
-          AND t.paid_by_friend_id = f.id
-      ), 0) AS balance
+      ${friendBalanceSql} AS balance
     FROM friends f
     WHERE f.user_id = ?
     ORDER BY f.name
   `).bind(userId).all<Row>()).results;
 
   return rows.map(row => {
-    const balance = Number(row.balance || 0);
+    const balance = Math.round(Number(row.balance || 0) * 100) / 100;
     return {
       id: row.id,
       name: row.name,
@@ -108,7 +102,7 @@ async function transactionsForUser(env: Env, userId: string, reviewStatus?: stri
   const txSql = `
     SELECT
       t.id, t.user_id, t.amount, t.currency, t.type, t.review_status,
-      t.description, t.merchant, t.occurred_at, t.note,
+      t.description, t.merchant, t.merchant_raw, t.occurred_at, t.note, t.category_source,
       t.category_id, c.name AS category_name, c.icon AS category_icon,
       t.subcategory_id, s.name AS subcategory_name,
       t.account_id, a.name AS account_name, a.masked_id AS account_masked_id,
@@ -167,8 +161,10 @@ async function transactionsForUser(env: Env, userId: string, reviewStatus?: stri
     reviewStatus: row.review_status,
     description: row.description,
     merchant: row.merchant,
+    merchantRaw: row.merchant_raw || null,
     occurredAt: row.occurred_at,
     note: row.note,
+    categorySource: row.category_source || null,
     category: row.category_id ? { id: row.category_id, name: row.category_name, icon: row.category_icon } : null,
     subcategory: row.subcategory_id ? { id: row.subcategory_id, name: row.subcategory_name } : null,
     account: row.account_id ? { id: row.account_id, name: row.account_name, maskedId: row.account_masked_id } : null,
@@ -208,8 +204,20 @@ async function dashboardForUser(env: Env, userId: string) {
   const expenses = Number(summary?.direct_expenses || 0) + Number(shared?.my_expense || 0);
   const investments = Number(summary?.investments || 0);
   const pending = Number(summary?.pending || 0);
-  const storedLimit = await getLimit(env, userId);
-  const budget = storedLimit ?? 80000;
+  // No fallback limit: with none set, budget is null and the app asks the user to set one.
+  const budget = await getLimit(env, userId);
+  // The monthly limit is compared with this month's personal spending (same definition as category budgets).
+  // Month figures use the current IST month and the same definitions as the all-time totals above.
+  const month = currentMonth();
+  const monthRow = await env.DB.prepare(`
+    SELECT COALESCE((SELECT SUM(amount) FROM transactions WHERE user_id = ?1 AND review_status = 'APPROVED' AND type = 'INCOME' AND ${istMonthSql('occurred_at')} = ?2), 0) AS income,
+      COALESCE((SELECT SUM(amount) FROM transactions WHERE user_id = ?1 AND review_status = 'APPROVED' AND type = 'EXPENSE' AND ${istMonthSql('occurred_at')} = ?2), 0)
+      + COALESCE((SELECT SUM(ts.amount) FROM transaction_splits ts JOIN transactions t ON t.id = ts.transaction_id
+          WHERE t.user_id = ?1 AND t.review_status = 'APPROVED' AND t.type = 'FRIEND_EXPENSE' AND ts.is_user = 1 AND ${istMonthSql('t.occurred_at')} = ?2), 0) AS spent
+  `).bind(userId, month).first<Row>();
+  const round2 = (value: number) => Math.round(value * 100) / 100;
+  const monthIncome = round2(Number(monthRow?.income || 0));
+  const monthExpenses = round2(Number(monthRow?.spent || 0));
 
   return {
     income,
@@ -219,8 +227,14 @@ async function dashboardForUser(env: Env, userId: string) {
     receivable,
     payable,
     pending,
+    pendingCount: pending,
     budget,
-    budgetUsedPercent: budget > 0 ? Math.min(100, Math.round((expenses / budget) * 100)) : 0,
+    month,
+    monthIncome,
+    monthExpenses,
+    monthSaved: round2(monthIncome - monthExpenses),
+    budgetUsedPercent: budget && budget > 0 ? Math.min(100, Math.round((monthExpenses / budget) * 100)) : 0,
+    topTags: await topTagSpend(env.DB, userId),
   };
 }
 
@@ -250,23 +264,42 @@ async function friendOwnedByUser(env: Env, userId: string, friendId: string) {
   return env.DB.prepare('SELECT id, name FROM friends WHERE id = ? AND user_id = ?').bind(friendId, userId).first<Row>();
 }
 
-function csvCell(value: unknown) {
-  const text = value == null ? '' : String(value);
+// Spreadsheets run cells that start with = + - @ tab or CR as formulas. Prefix those with an apostrophe (OWASP),
+// then quote the cell so commas and newlines stay inside it.
+export function csvCell(value: unknown) {
+  let text = value == null ? '' : String(value);
+  if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
   return `"${text.replaceAll('"', '""')}"`;
 }
 
 export default {
-  // Daily Cron Trigger (wrangler.jsonc "triggers.crons"): enforce assistant data retention.
+  // Daily Cron Trigger (wrangler.jsonc "triggers.crons"): enforce assistant data retention and drop
+  // merchant-rule undo records (undo is only offered for minutes after "Apply to others").
   async scheduled(_controller: unknown, env: Env): Promise<void> {
-    const result = await cleanupAgentData(env.DB);
-    console.log('Agent retention cleanup', JSON.stringify(result));
+    // Independent jobs: one failing must not skip the other (the failure still surfaces in the cron log).
+    const [agent, rules] = await Promise.allSettled([cleanupAgentData(env.DB), cleanupRuleApplications(env.DB)]);
+    if (agent.status === 'fulfilled') console.log('Agent retention cleanup', JSON.stringify(agent.value));
+    if (rules.status === 'fulfilled') console.log('Merchant rule undo cleanup', JSON.stringify(rules.value));
+    const failed = [agent, rules].find((r): r is PromiseRejectedResult => r.status === 'rejected');
+    if (failed) throw failed.reason;
   },
 
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     const path = url.pathname;
 
+    // Browser mutations must originate from this app, including same-site sibling domains.
+    if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method) && !path.startsWith('/agent/tools/')) {
+      const origin = request.headers.get('origin');
+      const fetchSite = request.headers.get('sec-fetch-site');
+      if ((origin && origin !== url.origin) || (!origin && fetchSite && fetchSite !== 'same-origin' && fetchSite !== 'none')) {
+        return json({ error: 'Invalid request origin.' }, 403);
+      }
+    }
+
     const intercepted = path === '/agent/chat' || path === '/agent/confirm'
+      || path === '/agent/status' || path.startsWith('/agent/platform/') || path.startsWith('/agent/tools/')
+      || /^\/agent\/transactions\/[^/]+$/.test(path)
       || path === '/bootstrap'
       || path === '/dashboard'
       || path === '/transactions'
@@ -276,14 +309,65 @@ export default {
       || path === '/settings/monthly-spending-limit'
       || /^\/friends\/[^/]+$/.test(path)
       || /^\/review\/[^/]+\/approve$/.test(path)
-      || /^\/review\/[^/]+\/category$/.test(path);
+      || /^\/review\/[^/]+\/category$/.test(path)
+      || isMerchantRulesPath(path);
+
+    // --- Insights: analytics, recurring payments, budget alerts (insights-routes.ts) ---
+    if (isInsightsPath(path)) {
+      try {
+        const userId = await userIdForRequest(request, env);
+        if (!userId) return json({ error: 'Authentication required' }, 401);
+        return await insightsRequest(request, env.DB, userId);
+      } catch (error) {
+        console.error('ExpensePilot insights route failed', error);
+        return json({ error: error instanceof Error ? error.message : 'Unexpected error' }, 500);
+      }
+    }
+    // --- End insights ---
+
+    // --- User features: friend settlements, data export, account deletion, category budgets (user-features.ts) ---
+    if (isUserFeaturesPath(path)) {
+      try {
+        const userId = await userIdForRequest(request, env);
+        if (!userId) return json({ error: 'Authentication required' }, 401);
+        return await userFeaturesRequest(request, env.DB, userId);
+      } catch (error) {
+        console.error('ExpensePilot user feature route failed', error);
+        return json({ error: error instanceof Error ? error.message : 'Unexpected error' }, 500);
+      }
+    }
+    // --- End user features ---
+
+    // --- Tags and CSV statement import (tags.ts, statement-import.ts) ---
+    if (isTagsPath(path) || isStatementImportPath(path)) {
+      try {
+        const userId = await userIdForRequest(request, env);
+        if (!userId) return json({ error: 'Authentication required' }, 401);
+        return isTagsPath(path) ? await tagsRequest(request, env.DB, userId) : await statementImportRequest(request, env.DB, userId);
+      } catch (error) {
+        console.error('ExpensePilot tags/import route failed', error);
+        return json({ error: error instanceof Error ? error.message : 'Unexpected error' }, 500);
+      }
+    }
+    // --- End tags and statement import ---
 
     if (!intercepted) return app.fetch(request, env);
 
     try {
+      // Service tools verify their own delegated credential; browser sessions cannot authorize them.
+      if (path.startsWith('/agent/tools/')) return await agentToolsRequest(request, env);
       const userId = await userIdForRequest(request, env);
       if (!userId) return json({ error: 'Authentication required' }, 401);
+      if (path === '/agent/status' || path.startsWith('/agent/platform/')) return await agentPlatformRequest(request, env, userId);
+      if (/^\/agent\/transactions\/[^/]+$/.test(path)) {
+        if (request.method !== 'GET' || url.search) return json({ error: 'Not found.' }, 404);
+        if (!env.AGENT_SHARED_SECRET || env.AGENT_SHARED_SECRET.length < 32) return json({ error: 'The shared AI agent is not configured.' }, 503);
+        const target = new URL(request.url);
+        target.pathname = path.replace('/agent/transactions/', '/agent/tools/transactions/');
+        return await agentToolsRequest(new Request(target, { headers: { authorization: `Bearer ${await platformToken(userId, env.AGENT_SHARED_SECRET)}` } }), env);
+      }
       if (path === '/agent/chat' || path === '/agent/confirm') return await agentRequest(request, env, userId);
+      if (isMerchantRulesPath(path)) return await merchantRulesRequest(request, env.DB, userId);
 
       if (request.method === 'GET' && path === '/bootstrap') {
         const [user, categories, accounts, friends, auth] = await Promise.all([
@@ -313,7 +397,7 @@ export default {
       if (request.method === 'GET' && path === '/transactions/export.csv') {
         const transactions = await transactionsForUser(env, userId);
         const rows = [
-          ['Date','Type','Status','Description','Merchant','Amount','Category','Subcategory','From account','To account','Paid by','Split details'],
+          ['Date','Type','Status','Description','Merchant','Amount','Category','Subcategory','From account','To account','Paid by','Split details','Raw merchant'],
           ...transactions.map(tx => [
             tx.occurredAt,
             tx.type,
@@ -327,6 +411,7 @@ export default {
             tx.transferAccount?.name || '',
             tx.payer?.name || 'Me',
             tx.splits.map((split: any) => `${split.label}: ${split.amount}`).join(' | '),
+            tx.merchantRaw || '',
           ]),
         ];
         const csv = rows.map(row => row.map(csvCell).join(',')).join('\r\n');
@@ -349,11 +434,23 @@ export default {
         if (!description) return json({ error: 'Add a description.' }, 400);
         if (!['EXPENSE','INCOME','INVESTMENT','TRANSFER'].includes(requestedType)) return json({ error: 'Invalid transaction type.' }, 400);
 
-        const categoryId = body.categoryId ? String(body.categoryId) : null;
-        const subcategoryId = body.subcategoryId ? String(body.subcategoryId) : null;
+        let categoryId = body.categoryId ? String(body.categoryId) : null;
+        let subcategoryId = body.subcategoryId ? String(body.subcategoryId) : null;
         if (categoryId) {
           const validated = await validateReviewCategory(env, userId, categoryId, subcategoryId);
           if ('error' in validated) return validated.error;
+        }
+
+        // Merchant: keep the raw text, store the normalized display name, and match rules on the key.
+        const merchantRaw = body.merchant ? String(body.merchant).trim().slice(0, 200) : null;
+        const merchant = normalizeMerchant(merchantRaw || description);
+        // A category chosen explicitly always wins. Without one, a merchant rule pre-fills it, and the
+        // transaction goes to the Review Inbox for a one-tap approval instead of being approved silently.
+        const rule = categoryId ? null : await findRule(env.DB, userId, merchant.key, requestedType);
+        if (rule) { categoryId = rule.categoryId; subcategoryId = rule.subcategoryId; }
+        // The Add form's "Auto (from your rules)" sends autoCategory: never create an uncategorized expense that way.
+        if (body.autoCategory === true && !categoryId && requestedType !== 'TRANSFER') {
+          return json({ error: 'No merchant rule matches this description. Pick a category.', code: 'NO_RULE_MATCH' }, 400);
         }
 
         const accountId = body.accountId ? String(body.accountId) : null;
@@ -410,13 +507,14 @@ export default {
         const now = new Date().toISOString();
         const insert = env.DB.prepare(`
           INSERT INTO transactions (
-            id, user_id, amount, currency, type, review_status, description, merchant, occurred_at,
-            category_id, subcategory_id, account_id, transfer_account_id, paid_by_friend_id,
+            id, user_id, amount, currency, type, review_status, description, merchant, merchant_raw, merchant_key, occurred_at,
+            category_id, subcategory_id, category_source, account_id, transfer_account_id, paid_by_friend_id,
             note, created_at, updated_at
-          ) VALUES (?, ?, ?, 'INR', ?, 'APPROVED', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ) VALUES (?, ?, ?, 'INR', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `).bind(
-          id, userId, amount, type, description, body.merchant || null, body.occurredAt || now,
-          categoryId, subcategoryId, paidByFriendId ? null : accountId, requestedType === 'TRANSFER' ? transferAccountId : null,
+          id, userId, amount, type, rule ? 'PENDING' : 'APPROVED', description,
+          merchantRaw ? merchant.name || merchantRaw : null, merchantRaw, merchant.key, body.occurredAt || now,
+          categoryId, subcategoryId, rule ? 'rule' : null, paidByFriendId ? null : accountId, requestedType === 'TRANSFER' ? transferAccountId : null,
           paidByFriendId, body.note || null, now, now,
         );
         const statements = [insert];
@@ -483,7 +581,7 @@ export default {
       if (request.method === 'PATCH' && categoryMatch) {
         const id = decodeURIComponent(categoryMatch[1]);
         const transaction = await env.DB.prepare(
-          'SELECT id FROM transactions WHERE id = ? AND user_id = ?',
+          'SELECT id, type, merchant, merchant_raw, merchant_key, description FROM transactions WHERE id = ? AND user_id = ?',
         ).bind(id, userId).first<Row>();
         if (!transaction) return json({ error: 'Transaction not found' }, 404);
 
@@ -497,18 +595,20 @@ export default {
 
         await env.DB.prepare(`
           UPDATE transactions
-          SET category_id = ?, subcategory_id = ?, updated_at = ?
+          SET category_id = ?, subcategory_id = ?, category_source = 'user', updated_at = ?
           WHERE id = ? AND user_id = ?
         `).bind(categoryId, validated.subcategoryId, new Date().toISOString(), id, userId).run();
 
-        return json({ ok: true, id, categoryId, subcategoryId: validated.subcategoryId });
+        // Learn: upsert the merchant rule and tell the UI how many other transactions it could recategorize.
+        const rule = await learnFromCategoryChange(env.DB, userId, transaction, categoryId, validated.subcategoryId);
+        return json({ ok: true, id, categoryId, subcategoryId: validated.subcategoryId, rule });
       }
 
       const approveMatch = path.match(/^\/review\/([^/]+)\/approve$/);
       if (request.method === 'PATCH' && approveMatch) {
         const id = decodeURIComponent(approveMatch[1]);
         const existing = await env.DB.prepare(
-          'SELECT id, review_status, category_id, subcategory_id FROM transactions WHERE id = ? AND user_id = ?',
+          'SELECT id, type, review_status, category_id, subcategory_id, merchant, merchant_raw, merchant_key, description FROM transactions WHERE id = ? AND user_id = ?',
         ).bind(id, userId).first<Row>();
         if (!existing) return json({ error: 'Transaction not found' }, 404);
 
@@ -523,12 +623,17 @@ export default {
           const validated = await validateReviewCategory(env, userId, categoryId, subcategoryId);
           if ('error' in validated) return validated.error;
 
+          // Approving with a different category is also a correction: learn a rule from it. Approving the
+          // category that is already there (e.g. one pre-filled by a rule) only approves.
+          const changed = existing.category_id !== categoryId || (existing.subcategory_id || null) !== validated.subcategoryId;
           await env.DB.prepare(`
             UPDATE transactions
-            SET review_status = 'APPROVED', category_id = ?, subcategory_id = ?, updated_at = ?
+            SET review_status = 'APPROVED', category_id = ?, subcategory_id = ?,
+              category_source = CASE WHEN ? THEN 'user' ELSE category_source END, updated_at = ?
             WHERE id = ? AND user_id = ?
-          `).bind(categoryId, validated.subcategoryId, new Date().toISOString(), id, userId).run();
-          return json({ ok: true, id, reviewStatus: 'APPROVED', categoryId, subcategoryId: validated.subcategoryId });
+          `).bind(categoryId, validated.subcategoryId, changed ? 1 : 0, new Date().toISOString(), id, userId).run();
+          const rule = changed ? await learnFromCategoryChange(env.DB, userId, existing, categoryId, validated.subcategoryId) : null;
+          return json({ ok: true, id, reviewStatus: 'APPROVED', categoryId, subcategoryId: validated.subcategoryId, rule });
         }
 
         if (existing.review_status !== 'APPROVED') {

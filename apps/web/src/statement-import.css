@@ -1,0 +1,61 @@
+/* CSV statement import (StatementImport.tsx). Follows ux.css: cream cards, ink borders, offset shadows. */
+.import-steps{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;counter-reset:none}
+.import-steps li{display:grid;justify-items:center;gap:4px;text-align:center;font-size:10px;font-weight:800;color:#56645e;min-width:0}
+.import-steps li span{width:28px;height:28px;border-radius:50%;display:grid;place-items:center;border:2px solid #c9bfae;background:#fffdf5;font-size:12px}
+.import-steps li.current{color:#203c34}
+.import-steps li.current span{border-color:#203c34;background:#ffd84c;box-shadow:2px 2px 0 #203c34}
+.import-steps li.done span{border-color:#203c34;background:#bdeed4;color:#203c34}
+.import-card{display:grid;gap:12px}
+.import-error{margin:0}
+.drop-zone{position:relative;display:grid!important;justify-items:center;gap:6px;text-align:center;border:2.5px dashed #203c34!important;border-radius:20px;background:#fff8e9;padding:26px 14px!important;cursor:pointer;margin:0!important;color:#203c34!important}
+.drop-zone.dragging{background:#efe6ff}
+.drop-zone:focus-within{outline:3px solid #0e654f;outline-offset:2px}
+.drop-zone b{font:700 18px 'Fraunces'}
+.drop-zone small{font-size:11px;color:#56645e;font-weight:600}
+.drop-zone input[type=file]{position:absolute;inset:0;opacity:0;cursor:pointer;width:100%;height:100%}
+.drop-icon{font-size:28px;width:52px;height:52px;border-radius:50%;display:grid;place-items:center;background:#ffd84c;border:2px solid #203c34;box-shadow:2px 2px 0 #203c34}
+.import-tips{margin:0;padding-left:18px;display:grid;gap:4px;font-size:11px;color:#56645e;line-height:1.4}
+.import-progress{display:flex;align-items:center;gap:8px;font-size:12px;font-weight:800;color:#203c34}
+.import-file{display:flex;align-items:center;gap:10px;background:#fff8e9;border:2px solid #203c34;border-radius:14px;padding:9px 11px;min-width:0}
+.import-file div{display:grid;flex:1;min-width:0}
+.import-file b{font-size:13px;overflow-wrap:anywhere}
+.import-file small{font-size:10px;color:#56645e}
+.import-note{margin:0;font-size:12px;font-weight:700;border-radius:12px;padding:8px 10px}
+.import-note.ok{background:#d8f5e7;border:2px solid #0e5d4b;color:#0e4a3c}
+.import-note.warn{background:#fff1cc;border:2px solid #c98a00;color:#6b4a00}
+.mapping-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.mapping-field{margin:0!important}
+.mapping-field span{color:#203c34}
+.mapping-field i{color:#c64a5c;font-style:normal}
+.mapping-field small{font-size:10px;font-weight:600;color:#56645e;overflow-wrap:anywhere}
+.mapping-field.missing select{border:2px solid #c64a5c}
+.sign-choice{border:2px solid #e2d8c8;border-radius:14px;padding:8px 12px;display:grid;gap:6px;font-size:12px}
+.sign-choice legend{font-weight:800;font-size:11px;padding:0 4px}
+.sign-choice label{display:flex!important;align-items:center;gap:8px;margin:0!important;font-size:12px}
+.import-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.import-actions .primary-wide{flex:1 1 180px;margin-top:0;width:auto}
+.import-actions .secondary{border:2px solid #203c34;border-radius:14px;background:#fffdf5;color:#203c34;padding:11px 16px;font-weight:800;cursor:pointer}
+.import-actions.sticky{position:sticky;bottom:84px;background:#fffdf5;padding:8px 0 2px;z-index:2}
+.import-summary{display:flex;flex-wrap:wrap;gap:6px}
+.import-summary .pill{border:1.5px solid #203c34;border-radius:99px;padding:4px 10px;font-size:11px;background:#fffdf5}
+.import-summary .pill.ok{background:#d8f5e7}.import-summary .pill.dup{background:#fff1cc}.import-summary .pill.err{background:#ffe0e4}
+.import-rows{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+.import-row{border:2px solid #e2d8c8;border-radius:14px;padding:10px 11px;background:#fffdf5;display:grid;gap:4px;min-width:0}
+.import-row.included{border-color:#203c34}
+.import-row.duplicate{background:#fffaf0}
+.import-row.error{background:#fff4f6;opacity:.85}
+.import-row-main{display:flex;justify-content:space-between;gap:10px;align-items:baseline;min-width:0}
+.import-row-main b{font-size:13px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.import-row-main strong{font-size:13px;white-space:nowrap}
+.import-row-meta{font-size:10px;color:#56645e;overflow-wrap:anywhere}
+.import-row-note{margin:2px 0 0;font-size:11px;font-weight:700;line-height:1.4}
+.import-row-note.dup{color:#6b4a00}.import-row-note.err{color:#9d2d3e}
+.import-toggle{display:flex!important;align-items:center;gap:8px;margin:2px 0 0!important;font-size:12px!important;color:#203c34!important;cursor:pointer;min-height:28px}
+.import-toggle input{width:18px;height:18px;accent-color:#0e5d4b}
+.import-done{text-align:center;justify-items:center}
+.import-done h2{font:700 20px 'Fraunces';margin:0}
+.import-done p{margin:0;font-size:12px;color:#56645e}
+.done-icon{font-size:34px}
+.import-cta{display:flex;align-items:center;gap:6px;border:2px solid #203c34;border-radius:99px;background:#fffdf5;color:#203c34;padding:7px 12px;font-size:11px;font-weight:800;box-shadow:2px 2px 0 #203c34;cursor:pointer;justify-self:start}
+@media(max-width:430px){.mapping-grid{grid-template-columns:1fr}.import-steps li{font-size:9px}.import-actions>button{flex:1 1 100%}}
+.transaction-toolbar button.export-button{background:#fffdf5;cursor:pointer}

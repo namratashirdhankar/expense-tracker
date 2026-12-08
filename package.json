@@ -1,7 +1,10 @@
 {
   "name": "expensepilot",
   "private": true,
-  "workspaces": ["apps/web", "apps/worker"],
+  "workspaces": [
+    "apps/web",
+    "apps/worker"
+  ],
   "scripts": {
     "dev:web": "npm --workspace apps/web run dev",
     "dev:cloudflare": "npm run build:web && npm --workspace apps/worker run db:migrate:local && npm --workspace apps/worker run dev",
@@ -10,6 +13,8 @@
     "check:worker": "npm --workspace apps/worker run check",
     "deploy:cloudflare": "npm run build:web && npm --workspace apps/worker run db:migrate:remote && npm --workspace apps/worker run deploy",
     "db:d1:local": "npm --workspace apps/worker run db:migrate:local",
-    "db:d1:remote": "npm --workspace apps/worker run db:migrate:remote"
+    "db:d1:remote": "npm --workspace apps/worker run db:migrate:remote",
+    "test:worker": "vitest run apps/worker/src",
+    "test": "npm --workspace apps/web run test && npm run test:worker"
   }
 }

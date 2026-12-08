@@ -1,0 +1,108 @@
+/* Insights screen, recurring payments and budget alerts. Matches the card look in ux.css (cream cards, ink borders). */
+.insights{min-width:0}
+.insights-intro{background:linear-gradient(140deg,#e3f6ec,#fff1cf)}
+.insights-toolbar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.segmented{display:inline-flex;border:2px solid #203c34;border-radius:12px;overflow:hidden;background:#fffdf5}
+.segmented button{border:0;background:transparent;color:#203c34;padding:8px 12px;font-size:11px;font-weight:800;cursor:pointer}
+.segmented button+button{border-left:2px solid #203c34}
+.segmented button.selected{background:#ffd84c}
+
+.insight-card{background:#fffdf5;border:2px solid #203c34;border-radius:25px;box-shadow:5px 6px 0 #203c34;padding:16px;min-width:0}
+.insight-card h2{font:700 20px 'Fraunces';margin:2px 0}
+.insight-card .section-head{gap:10px;align-items:flex-start}
+.insight-card .section-head small{font-size:10px;color:#56645e}
+.insight-none{font-size:12px;margin:10px 0 0;line-height:1.45}
+.pill-total{white-space:nowrap;background:#bdeed4;border:1.5px solid #203c34;border-radius:99px;padding:4px 9px;font-size:11px;font-weight:800}
+
+.insight-tiles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px}
+.insight-tile{background:#fffdf5;border:2px solid #203c34;border-radius:18px;padding:12px 10px;display:grid;gap:4px;min-width:0}
+.insight-tile small{font-size:10px;color:#56645e;font-weight:700}
+.insight-tile b{font:700 18px 'Fraunces';color:#17332d}
+.insight-tile span{font-size:10px;color:#45544e}
+.insights-empty{display:flex;gap:10px;align-items:flex-start;background:#fff1cf;border:2px dashed #203c34;border-radius:18px;padding:12px}
+.insights-empty span{font-size:22px}.insights-empty p{margin:2px 0 0;font-size:12px;color:#45544e}
+
+/* Cash-flow chart */
+.chart-legend{list-style:none;margin:0;padding:0;display:flex;gap:10px;font-size:11px;font-weight:700;color:#203c34;flex-wrap:wrap}
+.chart-legend li{display:flex;align-items:center;gap:5px}
+.chart-legend i{width:10px;height:10px;border-radius:3px;display:inline-block}
+.chart-summary{font-size:12px;color:#45544e;margin:8px 0 4px;line-height:1.45}
+.cashflow-chart{display:block;width:100%;height:auto;max-height:260px;overflow:visible}
+.cashflow-chart .grid line{stroke:#e7dfcf;stroke-width:1}
+.cashflow-chart text{font-size:9px;fill:#56645e;font-family:'DM Sans',system-ui,sans-serif}
+.cashflow-chart .month{cursor:pointer;outline:none}
+.cashflow-chart .month .hit{fill:transparent}
+.cashflow-chart .month.selected .hit{fill:#203c340d}
+.cashflow-chart .month:focus-visible .hit{fill:#203c341a;stroke:#0e654f;stroke-width:2}
+.cashflow-chart .month.selected .axis{fill:#17332d;font-weight:800}
+.chart-detail{font-size:11px;color:#203c34;background:#f6f0e3;border-radius:10px;padding:8px 10px;margin:6px 0 0;line-height:1.45}
+.chart-table{margin-top:8px;font-size:11px}
+.chart-table summary{cursor:pointer;font-weight:800;color:#0e6b56;padding:4px 0}
+.table-scroll{overflow-x:auto;max-width:100%}
+.chart-table table{width:100%;border-collapse:collapse;margin-top:6px}
+.chart-table th,.chart-table td{padding:6px 4px;border-bottom:1px solid #e7dfcf;text-align:right;white-space:nowrap}
+.chart-table th:first-child,.chart-table thead th:first-child{text-align:left}
+
+/* Category changes and top merchants */
+.category-changes,.top-merchants{list-style:none;margin:10px 0 0;padding:0;display:grid;gap:12px}
+.cc-head{display:flex;justify-content:space-between;gap:10px;font-size:12px;min-width:0}
+.cc-head b{min-width:0;overflow-wrap:anywhere}
+.cc-head span{white-space:nowrap;font-weight:800}
+.cc-head span small{font-size:10px;color:#56645e;font-weight:700}
+.cc-bars{display:grid;gap:3px;margin:6px 0 4px}
+.cc-bars i{display:block;height:7px;border-radius:99px;min-width:2px}
+.cc-bars .cur{background:#e8833a}
+.cc-bars .prev{background:#d7cdb9}
+.category-changes small,.top-merchants small{font-size:10px;color:#56645e}
+.category-changes small.up{color:#9d2d3e;font-weight:800}
+.category-changes small.down{color:#0e6b56;font-weight:800}
+.top-merchants li{display:grid;grid-template-columns:auto minmax(0,1fr);gap:10px;align-items:start}
+.top-merchants .rank{width:24px;height:24px;border-radius:50%;display:grid;place-items:center;background:#ffd84c;border:1.5px solid #203c34;font-size:11px;font-weight:800}
+
+/* Recurring */
+.upcoming-list,.recurring-list{list-style:none;margin:10px 0 0;padding:0;display:grid;gap:10px}
+.upcoming-list li{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:10px;align-items:center;font-size:12px}
+.upcoming-list li small{display:block;font-size:10px;color:#56645e}
+.upcoming-list .amount{font-weight:800;white-space:nowrap}
+.due-date{width:42px;text-align:center;background:#ffe0e4;border:1.5px solid #203c34;border-radius:10px;padding:3px 0;line-height:1.1}
+.due-date b{display:block;font:700 16px 'Fraunces'}.due-date small{font-size:9px!important;color:#45544e!important}
+.recurring-list li{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;align-items:center;border-top:1px solid #efe8da;padding-top:10px}
+.recurring-list li:first-child{border-top:0;padding-top:0}
+.recurring-list li.overdue .recurring-main{opacity:.75}
+.recurring-main{display:grid;gap:4px;min-width:0}
+.recurring-main>small{font-size:10px;color:#56645e}
+.recurring-tags{display:flex;gap:5px;flex-wrap:wrap}
+.recurring-tags span{font-size:9px;font-weight:800;border:1.5px solid #203c34;border-radius:99px;padding:2px 7px;background:#fffdf5}
+.recurring-tags .kind.subscription{background:#c8b7ff}.recurring-tags .kind.emi{background:#a9def7}.recurring-tags .kind.bill{background:#bdeed4}
+.recurring-tags .tag-up{background:#ffe0e4;color:#7d2430}
+.recurring-tags .tag-overdue{background:#efe8da}
+.dismiss-button{border:2px solid #203c34;border-radius:10px;background:#fffdf5;color:#203c34;padding:7px 9px;font-size:10px;font-weight:800;white-space:nowrap;cursor:pointer}
+.price-alert{margin:10px 0 0;background:#ffe0e4;border:2px solid #c64a5c;color:#7d2430;border-radius:12px;padding:9px 10px;font-size:11px;font-weight:700}
+.dismissed-list{margin-top:12px;font-size:11px}
+.dismissed-list summary{cursor:pointer;font-weight:800;color:#0e6b56}
+.dismissed-list ul{list-style:none;margin:6px 0 0;padding:0;display:grid;gap:6px}
+.dismissed-list li{display:flex;justify-content:space-between;gap:10px;align-items:center}
+
+/* Budget alerts on Home */
+.budget-alerts{border:2px solid #203c34;border-radius:20px;padding:12px 14px;box-shadow:4px 4px 0 #203c34;display:grid;gap:6px}
+.budget-alerts.warning{background:#fff1cf}
+.budget-alerts.over{background:#ffe0e4}
+.budget-alerts-head{display:flex;align-items:center;gap:7px;font-size:13px}
+.alert-badge{margin-left:auto;min-width:22px;height:22px;border-radius:99px;display:grid;place-items:center;background:#c64a5c;color:#fff;font-size:11px;font-weight:800;padding:0 6px}
+.budget-alerts ul{margin:0;padding-left:18px;font-size:12px;display:grid;gap:3px}
+.budget-alerts .link-button{justify-self:start}
+.budget-toast .undo-toast{bottom:calc(150px + env(safe-area-inset-bottom))}
+
+/* Monthly limit prompt (no limit set) */
+.limit-prompt{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:4px}
+.limit-prompt p{margin:0;font-size:12px;opacity:.9}
+
+.skeleton-chart{display:block;height:140px;border-radius:14px;background:linear-gradient(90deg,#efe8da 25%,#f8f3ea 37%,#efe8da 63%);background-size:400% 100%;animation:skeleton 1.3s ease infinite}
+.insights-skeleton{display:grid;gap:12px}
+@media (prefers-reduced-motion:reduce){.skeleton-chart{animation:none}}
+
+@media (max-width:430px){
+  .insight-tiles{grid-template-columns:1fr 1fr}
+  .insight-tiles .insight-tile:last-child{grid-column:1/-1}
+  .insight-card{padding:14px}
+}

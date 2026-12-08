@@ -73,11 +73,138 @@ test.describe('ExpensePilot real Worker + D1 flows', () => {
     expect(approved.subcategory?.id).toBe('ci-cab');
   });
 
+  test('learns a merchant rule in Review, applies it to other transactions, pre-fills new ones and deletes it', async ({ page }, testInfo) => {
+    // Each project has its own merchant: ci-rule-{a,b,c}-<project> (see "Seed authenticated CI scenario" in ci.yml).
+    const project = testInfo.project.name;
+    const merchant = `Ruleshop ${project}`;
+    await page.goto('/');
+    await waitForHome(page);
+    await openTab(page, 'Review');
+    const card = page.locator('.review-card').filter({ has: page.getByText(merchant, { exact: true }) }).filter({ hasText: '₹411' });
+    await expect(card).toHaveCount(1);
+    const categorySaved = page.waitForResponse(r => r.url().includes(`/review/ci-rule-a-${project}/category`) && r.request().method() === 'PATCH' && r.ok());
+    await card.getByRole('button', { name: /Travel/i }).click();
+    await categorySaved;
+    const subcategorySaved = page.waitForResponse(r => r.url().includes(`/review/ci-rule-a-${project}/category`) && r.request().method() === 'PATCH' && r.ok());
+    await card.getByLabel(`Subcategory for ${merchant}`, { exact: true }).selectOption('ci-cab');
+    const ruleId = (await (await subcategorySaved).json()).rule.id;
+
+    const prompt = page.getByRole('dialog', { name: 'Apply merchant rule' });
+    await expect(prompt).toContainText(`Apply to 2 other ${merchant} transactions?`);
+    await expect(prompt).toContainText('Travel › Cab');
+    await expect(prompt).toContainText('1 pending, 1 already approved');
+    const applied = page.waitForResponse(r => /\/merchant-rules\/[^/]+\/apply$/.test(new URL(r.url()).pathname) && r.request().method() === 'POST' && r.ok());
+    await prompt.getByRole('button', { name: 'Yes, apply' }).click();
+    expect((await (await applied).json()).updated).toBe(2);
+    await expect(prompt).toHaveCount(0);
+
+    // Undo puts the other two back exactly as they were (seeded Food › Dining, statuses untouched).
+    const toast = page.getByRole('status', { name: 'Rule applied' });
+    await expect(toast).toContainText(`Updated 2 other ${merchant} transactions.`);
+    const undone = page.waitForResponse(r => /\/merchant-rules\/applications\/[^/]+\/undo$/.test(new URL(r.url()).pathname) && r.request().method() === 'POST' && r.ok());
+    await toast.getByRole('button', { name: 'Undo' }).click();
+    expect(await (await undone).json()).toMatchObject({ ok: true, restored: 2, skipped: 0 });
+    await expect(toast).toHaveCount(0);
+    await expect(page.getByRole('status')).toContainText('Undone. Restored 2 transactions.');
+    const restored = await (await page.request.get('/transactions')).json();
+    for (const [id, status] of [[`ci-rule-b-${project}`, 'PENDING'], [`ci-rule-c-${project}`, 'APPROVED']]) {
+      const tx = restored.find((t: any) => t.id === id);
+      expect(tx.category?.id).toBe('ci-food');
+      expect(tx.subcategory?.id).toBe('ci-dining');
+      expect(tx.categorySource ?? null).toBeNull();
+      expect(tx.reviewStatus).toBe(status);
+    }
+    // Re-apply for the rest of the test.
+    const reapplied = await page.request.post(`/merchant-rules/${ruleId}/apply`);
+    expect((await reapplied.json()).updated).toBe(2);
+    const transactions = await (await page.request.get('/transactions')).json();
+    for (const [id, status] of [[`ci-rule-b-${project}`, 'PENDING'], [`ci-rule-c-${project}`, 'APPROVED']]) {
+      const tx = transactions.find((t: any) => t.id === id);
+      expect(tx.category?.id).toBe('ci-travel');
+      expect(tx.subcategory?.id).toBe('ci-cab');
+      expect(tx.reviewStatus).toBe(status); // applying a rule never approves anything
+    }
+
+    // A new transaction from the same merchant, as a raw card narration without a category.
+    const createdResponse = await page.request.post('/transactions', { data: {
+      amount: 414, description: `Ruleshop refill ${project}`, merchant: `POS 4242 RULESHOP ${project.toUpperCase()} BANGALORE`, type: 'EXPENSE', accountId: 'ci-hdfc',
+    } });
+    expect(createdResponse.ok()).toBeTruthy();
+    const created = await createdResponse.json();
+    expect(created.reviewStatus).toBe('PENDING');
+    expect(created.categorySource).toBe('rule');
+    expect(created.category?.id).toBe('ci-travel');
+    expect(created.subcategory?.id).toBe('ci-cab');
+    await page.reload();
+    await waitForHome(page);
+    await openTab(page, 'Review');
+    const newCard = page.locator('.review-card').filter({ hasText: '₹414' }).filter({ hasText: new RegExp(`Ruleshop ${project}`, 'i') });
+    await expect(newCard).toHaveCount(1);
+    await expect(newCard).toContainText('From your rule');
+    await expect(newCard.getByRole('button', { name: /Travel/i })).toHaveAttribute('aria-pressed', 'true');
+
+    await openTab(page, 'Categories');
+    const rules = page.getByRole('region', { name: 'Merchant rules' });
+    const deleteRule = rules.getByRole('button', { name: `Delete rule for ${merchant}`, exact: true });
+    await expect(deleteRule).toBeVisible();
+    const deleted = page.waitForResponse(r => r.url().includes('/merchant-rules/') && r.request().method() === 'DELETE' && r.ok());
+    await deleteRule.click();
+    await page.getByRole('alertdialog', { name: `Delete the ${merchant} rule?` }).getByRole('button', { name: 'Delete rule' }).click();
+    await deleted;
+    await expect(deleteRule).toHaveCount(0);
+    const remaining = await (await page.request.get('/merchant-rules')).json();
+    expect(remaining.some((rule: any) => rule.merchantName === merchant)).toBe(false);
+  });
+
+  test('Add form "Auto (from your rules)" pre-fills from a rule and blocks saving without one', async ({ page }, testInfo) => {
+    const project = testInfo.project.name;
+    const merchant = `Autoshop ${project}`;
+    // Learn a rule for this project's merchant: Travel › Cab.
+    const seed = await (await page.request.post('/transactions', { data: { amount: 77, description: merchant, type: 'EXPENSE', categoryId: 'ci-food', accountId: 'ci-hdfc' } })).json();
+    const learned = await (await page.request.patch(`/review/${seed.id}/category`, { data: { categoryId: 'ci-travel', subcategoryId: 'ci-cab' } })).json();
+    expect(learned.rule.id).toBeTruthy();
+
+    await page.setViewportSize({ width: 360, height: 800 });
+    await page.goto('/');
+    await waitForHome(page);
+    await openAdd(page);
+    await expect(page.getByLabel('Category', { exact: true })).toHaveValue('__auto__');
+    await page.getByLabel('Amount').fill('78');
+    await page.getByLabel('Description').fill(merchant);
+    const hint = page.getByTestId('auto-category-hint');
+    await expect(hint).toContainText('rule → Travel / Cab');
+    const saved = page.waitForResponse(r => r.url().endsWith('/transactions') && r.request().method() === 'POST');
+    await page.getByRole('button', { name: 'Save transaction' }).click();
+    const created = await (await saved).json();
+    expect(created).toMatchObject({ reviewStatus: 'PENDING', categorySource: 'rule', category: { id: 'ci-travel' }, subcategory: { id: 'ci-cab' } });
+    await expect(page.getByRole('heading', { name: 'Transactions' })).toBeVisible();
+
+    // No rule for this text: Auto refuses to save and asks for a category; nothing is created.
+    await openAdd(page);
+    const unknown = `Nomatch ${project} ${Date.now()}`;
+    await page.getByLabel('Amount').fill('79');
+    await page.getByLabel('Description').fill(unknown);
+    await expect(page.getByTestId('auto-category-hint')).toContainText('No rule matches this description yet. Pick a category.');
+    let posted = false;
+    page.on('request', r => { if (r.url().endsWith('/transactions') && r.method() === 'POST') posted = true; });
+    await page.getByRole('button', { name: 'Save transaction' }).click();
+    await expect(page.getByRole('alert')).toContainText('Pick a category');
+    expect(posted).toBe(false);
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    expect(overflow).toBeLessThanOrEqual(1);
+    await page.getByLabel('Category', { exact: true }).selectOption('ci-food');
+    const explicit = page.waitForResponse(r => r.url().endsWith('/transactions') && r.request().method() === 'POST' && r.ok());
+    await page.getByRole('button', { name: 'Save transaction' }).click();
+    expect(await (await explicit).json()).toMatchObject({ reviewStatus: 'APPROVED', category: { id: 'ci-food' } });
+
+    expect((await page.request.delete(`/merchant-rules/${learned.rule.id}`)).ok()).toBeTruthy();
+  });
+
   test('monthly spending limit survives a full reload', async ({ page }) => {
     await page.goto('/');
     await waitForHome(page);
-    await expect(page.getByRole('button', { name: 'Edit limit' })).toBeVisible();
-    await page.getByRole('button', { name: 'Edit limit' }).click();
+    // No limit is set until the user picks one (no made-up default), so the entry point can be either button.
+    await page.getByRole('button', { name: /^(Set a monthly limit|Edit limit)$/ }).first().click();
     await page.getByLabel('Monthly spending limit').fill('65000');
     const saveResponse = page.waitForResponse(r => r.url().endsWith('/settings/monthly-spending-limit') && r.request().method() === 'PATCH' && r.ok());
     await page.getByRole('button', { name: 'Save' }).click();
@@ -95,6 +222,8 @@ test.describe('ExpensePilot real Worker + D1 flows', () => {
     await openAdd(page);
     await page.getByLabel('Amount').fill('900');
     await page.getByLabel('Description').fill(`Equal split ${suffix}`);
+    // Expense defaults to "Auto (from your rules)", which needs a matching rule; choose the category explicitly.
+    await page.getByLabel('Category', { exact: true }).selectOption('ci-food');
     await page.getByLabel('Split with friends').check();
     await page.getByLabel('Include Shashank').check();
     await page.getByLabel('Include Om').check();
@@ -111,6 +240,7 @@ test.describe('ExpensePilot real Worker + D1 flows', () => {
     await openAdd(page);
     await page.getByLabel('Amount').fill('1000');
     await page.getByLabel('Description').fill(`Unequal split ${suffix}`);
+    await page.getByLabel('Category', { exact: true }).selectOption('ci-food');
     await page.getByLabel('Split with friends').check();
     await page.getByLabel('Include Shashank').check();
     await page.getByLabel('Include Priya').check();
@@ -214,24 +344,40 @@ test.describe('ExpensePilot real Worker + D1 flows', () => {
     const tops = await nav.locator(':scope > button').evaluateAll(buttons => buttons.map(b => Math.round(b.getBoundingClientRect().top + b.getBoundingClientRect().height / 2)));
     expect(tops).toHaveLength(6);
     expect(Math.max(...tops) - Math.min(...tops)).toBeLessThanOrEqual(20);
-    for (const name of ['Home', 'Transactions', 'Review', 'Friends', 'Categories']) await expect(nav.getByRole('button', { name, exact: true })).toBeVisible();
+    for (const name of [/^Home$/, /^Transactions$/, /^Review/, /^Friends$/, /^Categories$/]) await expect(nav.getByRole('button', { name })).toBeVisible();
     await page.getByRole('button', { name: 'Open AI assistant' }).click();
-    await expect(page.getByRole('heading', { name: /Tell me what/i })).toBeVisible();
+    await expect(page.getByRole('heading', { name: /Your money/i })).toBeVisible();
     await page.getByRole('button', { name: 'Back to dashboard' }).click();
     await waitForHome(page);
   });
 
-  // CI has no OPENAI_API_KEY, so the Worker must answer before calling OpenAI. Never calls the real model.
-  test('assistant shows a friendly error when OpenAI is not configured', async ({ page }) => {
+  // CI has no OPENAI_API_KEY, so the Worker answers in deterministic basic mode. Never calls the real model.
+  test('assistant drafts a simple expense in basic mode when OpenAI is not configured', async ({ page }) => {
     await page.goto('/');
     await waitForHome(page);
     await page.getByRole('button', { name: 'Open AI assistant' }).click();
+    await expect(page.getByText(/assistant isn.t connected yet/).first()).toBeVisible();
     await page.getByLabel('Message the expense assistant').fill('Lunch 250');
     const chatResponse = page.waitForResponse(r => r.url().endsWith('/agent/chat') && r.request().method() === 'POST');
     await page.getByRole('button', { name: 'Send message' }).click();
-    expect((await chatResponse).status()).toBe(503);
-    await expect(page.getByText(/The AI agent is not configured/)).toBeVisible();
+    expect((await chatResponse).status()).toBe(200);
+    await expect(page.getByRole('button', { name: 'Confirm & save' })).toBeVisible();
     await expect(page.getByLabel('Message the expense assistant')).toBeEnabled();
+  });
+
+  // A chat draft is not a transaction: nothing is saved until the user taps Confirm.
+  test('a chat expense is saved only after Confirm', async ({ page }) => {
+    const count = async () => ((await (await page.request.get('/transactions')).json()) as unknown[]).length;
+    await page.goto('/');
+    await waitForHome(page);
+    const before = await count();
+    await page.getByRole('button', { name: 'Open AI assistant' }).click();
+    await page.getByLabel('Message the expense assistant').fill('Lunch 250');
+    await page.getByRole('button', { name: 'Send message' }).click();
+    await expect(page.getByRole('button', { name: 'Confirm & save' })).toBeVisible();
+    expect(await count()).toBe(before);
+    await page.getByRole('button', { name: 'Confirm & save' }).click();
+    await expect.poll(count).toBe(before + 1);
   });
 
   test('assistant API requires a session and a same-origin request', async ({ playwright, baseURL }) => {
@@ -246,5 +392,44 @@ test.describe('ExpensePilot real Worker + D1 flows', () => {
     const confirmForeign = await signedIn.post('/agent/confirm', { data: { draftId: 'does-not-exist' }, headers: { origin: new URL(baseURL!).origin } });
     expect(confirmForeign.status()).toBe(404);
     await signedIn.dispose();
+  });
+
+  test('settles a friend balance partially with undo, sets a category budget, and exports JSON', async ({ page }, testInfo) => {
+    const suffix = `${testInfo.project.name}-${Date.now()}`;
+    const friend = await (await page.request.post('/friends', { data: { name: `Settle ${suffix}` } })).json();
+    const split = await page.request.post('/transactions', { data: { amount: 1000, description: `Settle dinner ${suffix}`, categoryId: 'ci-food', type: 'EXPENSE',
+      split: [{ label: 'Me', amount: 400, isUser: true }, { label: friend.name, amount: 600, friendId: friend.id, isUser: false }] } });
+    expect(split.ok()).toBeTruthy();
+
+    await page.goto('/');
+    await waitForHome(page);
+    await openTab(page, 'Friends');
+    await page.getByRole('button', { name: `Settle up with ${friend.name}`, exact: true }).click();
+    const form = page.getByRole('form', { name: `Settle up with ${friend.name}` });
+    await expect(form.getByLabel('Amount settled')).toHaveValue('600');
+    await form.getByLabel('Amount settled').fill('250');
+    const posted = page.waitForResponse(r => r.url().endsWith(`/friends/${friend.id}/settlements`) && r.request().method() === 'POST' && r.ok());
+    await form.getByRole('button', { name: 'Record settlement' }).click();
+    expect((await (await posted).json()).balance).toBe(350);
+    const card = page.locator('.friend-list article').filter({ hasText: friend.name });
+    await expect(card).toContainText('You are owed ₹350');
+    const toast = page.getByRole('status', { name: 'Settlement recorded' });
+    await expect(toast).toContainText('Recorded ₹250');
+    await toast.getByRole('button', { name: 'Undo' }).click();
+    await expect(card).toContainText('You are owed ₹600');
+
+    await openTab(page, 'Categories');
+    await page.getByRole('button', { name: /budget for Food$/ }).click();
+    await page.getByLabel('Monthly budget for Food').fill('5000');
+    const budgetSaved = page.waitForResponse(r => r.url().endsWith('/categories/ci-food/budget') && r.request().method() === 'PATCH' && r.ok());
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await budgetSaved;
+    await openTab(page, 'Home');
+    await expect(page.getByRole('region', { name: 'Category budgets' }).getByRole('progressbar', { name: 'Food budget used' })).toBeVisible();
+
+    const exported = await page.request.get('/account/export.json');
+    expect(exported.headers()['content-disposition']).toContain('expensepilot-export-');
+    const data = await exported.json();
+    expect(data.friends.some((f: any) => f.id === friend.id && f.balance === 600)).toBe(true);
   });
 });
