@@ -92,9 +92,11 @@ export async function agentPlatformRequest(request: Request, env: PlatformEnv, u
     base.pathname = base.pathname.replace(/\/$/, '') + '/expensepilot/chat' + suffix;
   } catch { return json({ error: 'The shared AI agent server URL is invalid.' }, 503); }
   // A user's approval of a pending write is the only thing that lets the agent save it (see write-approvals.ts).
+  let minted: string | null = null;
   if (suffix.startsWith('/approvals/') && parsedBody?.approved === true) {
-    const refused = await approveWrite(env, userId, base, conversationId(suffix), parsedBody);
-    if (refused) return refused;
+    const approval = await approveWrite(env, userId, base, conversationId(suffix), parsedBody);
+    if (approval.refused) return approval.refused;
+    minted = approval.id;
   }
   try {
     const response = await fetch(base, {
@@ -102,6 +104,8 @@ export async function agentPlatformRequest(request: Request, env: PlatformEnv, u
       headers: { authorization: `Bearer ${await platformToken(userId, env.AGENT_SHARED_SECRET!)}`, 'content-type': 'application/json', accept: 'application/json' },
       body, redirect: 'error', signal: AbortSignal.timeout(125000),
     });
+    // The agent did not accept the decision, so it cannot run the write. Drop the approval unless a write already used it.
+    if (minted && !response.ok) await env.DB!.prepare('DELETE FROM write_approvals WHERE id = ? AND consumed_at IS NULL').bind(minted).run();
     if (!response.headers.get('content-type')?.includes('application/json')) {
       await response.body?.cancel();
       return json({ error: 'The shared AI agent returned an invalid response.' }, 502);
@@ -115,8 +119,8 @@ const conversationId = (suffix: string) => suffix.split('/')[2];
 
 // Reads the interrupt the user is approving from the agent service, then mints an approval for the arguments that
 // will actually run (the edited ones, if the user changed them). Stale or unknown decisions are refused here.
-async function approveWrite(env: PlatformEnv, userId: string, base: URL, conversation: string, decision: Record<string, unknown>): Promise<Response | null> {
-  if (!env.DB) return json({ error: 'Write approvals are not configured.' }, 503);
+async function approveWrite(env: PlatformEnv, userId: string, base: URL, conversation: string, decision: Record<string, unknown>): Promise<{ refused?: Response; id?: string }> {
+  if (!env.DB) return { refused: json({ error: 'Write approvals are not configured.' }, 503) };
   let pending: unknown;
   try {
     const messages = new URL(base);
@@ -127,13 +131,12 @@ async function approveWrite(env: PlatformEnv, userId: string, base: URL, convers
     });
     if (!response.ok) { await response.body?.cancel(); throw new Error(); }
     pending = ((await response.json()) as { pending?: unknown }).pending;
-  } catch { return json({ error: 'The shared AI agent is unavailable. Retry the same request to check its result.' }, 502); }
+  } catch { return { refused: json({ error: 'The shared AI agent is unavailable. Retry the same request to check its result.' }, 502) }; }
   // No matching pending interrupt means a stale or already-answered decision. Forward it anyway: the agent service
   // answers it (409, or the stored result of an identical retry) and nothing is written without an approval.
   const item = Array.isArray(pending) ? pending.find((entry: Record<string, unknown>) => entry?.callId === decision.callId && entry?.interruptId === decision.interruptId) as Record<string, unknown> | undefined : undefined;
-  if (!item || !isWriteTool(item.tool)) return null;
+  if (!item || !isWriteTool(item.tool)) return {};
   const args = (decision.args ?? item.args) as Record<string, unknown> | undefined;
-  if (!args || typeof args !== 'object' || Array.isArray(args)) return json({ error: 'approval arguments are invalid' }, 400);
-  await mintWriteApproval(env.DB, userId, conversation, String(item.callId), item.tool, args);
-  return null;
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return { refused: json({ error: 'approval arguments are invalid' }, 400) };
+  return { id: await mintWriteApproval(env.DB, userId, conversation, String(item.callId), item.tool, args) };
 }

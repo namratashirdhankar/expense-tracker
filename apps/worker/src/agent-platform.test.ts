@@ -123,6 +123,11 @@ describe('write approvals minted from the pending interrupt', () => {
     await decide({ requestId: 'r2', callId, interruptId, approved: true, args: edited });
     expect(approvalRows()).toEqual([expect.objectContaining({ args_hash: await argsHash('create_transaction', edited) })]);
   });
+  it('revokes an approval the agent service does not accept', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string | URL) => String(url).endsWith('/messages') ? Response.json(pendingView()) : Response.json({ error: 'invalid' }, { status: 400 })));
+    expect((await decide({ requestId: 'r9', callId, interruptId, approved: true })).status).toBe(400);
+    expect(approvalRows()).toEqual([]);
+  });
   it('mints nothing for rejections and read-only tools', async () => {
     const upstream = vi.fn(async () => Response.json(pendingView()));
     vi.stubGlobal('fetch', upstream);
