@@ -53,7 +53,18 @@ jobs:
             INSERT INTO categories (id,user_id,name,icon,kind,archived) VALUES
               ('ci-food','ci-user','Food','🍔','expense',0),
               ('ci-travel','ci-user','Travel','✈️','expense',0),
-              ('ci-salary','ci-user','Salary','💼','income',0);
+              ('ci-salary','ci-user','Salary','💼','income',0),
+              -- Enough expense categories that Review's chip row is wider than a phone screen (layout regression check).
+              ('ci-cat-1','ci-user','Subscriptions & memberships','📺','expense',0),
+              ('ci-cat-2','ci-user','Health & pharmacy','💊','expense',0),
+              ('ci-cat-3','ci-user','Home maintenance','🛠️','expense',0),
+              ('ci-cat-4','ci-user','Gifts & donations','🎁','expense',0),
+              ('ci-cat-5','ci-user','Education & courses','📚','expense',0),
+              -- One removable category per Playwright project.
+              ('ci-cat-remove-chromium','ci-user','CI Remove Cat chromium','🗑️','expense',0),
+              ('ci-cat-remove-firefox','ci-user','CI Remove Cat firefox','🗑️','expense',0),
+              ('ci-cat-remove-webkit','ci-user','CI Remove Cat webkit','🗑️','expense',0),
+              ('ci-cat-remove-mobile-chrome','ci-user','CI Remove Cat mobile-chrome','🗑️','expense',0);
 
             INSERT INTO subcategories (id,category_id,name) VALUES
               ('ci-dining','ci-food','Dining'),

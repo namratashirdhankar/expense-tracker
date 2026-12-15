@@ -35,10 +35,18 @@ test.describe('ExpensePilot real Worker + D1 flows', () => {
       expect(overflow.body).toBeLessThanOrEqual(overflow.viewport + 1);
       expect(overflow.document).toBeLessThanOrEqual(overflow.viewport + 1);
     };
+    // The app shell clips horizontal overflow, so also check that no card is wider than the screen.
+    const assertCardsFit = async () => {
+      const widest = await page.evaluate(() => Math.max(0, ...[...document.querySelectorAll('.review-card, .transaction-card, .friend-list article, .metric')]
+        .map(el => el.getBoundingClientRect().right)));
+      expect(widest).toBeLessThanOrEqual(360 + 1);
+    };
     await assertNoHorizontalOverflow();
     for (const tab of ['Transactions','Review','Friends','Categories','Home']) {
       await openTab(page, tab);
       await assertNoHorizontalOverflow();
+      if (tab === 'Review') await expect(page.locator('.review-card').first()).toBeVisible();
+      await assertCardsFit();
     }
     // The Home quick-action card is also named "Add transaction"; this asserts the always-present nav FAB.
     await expect(page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Add transaction' })).toBeVisible();
@@ -267,6 +275,21 @@ test.describe('ExpensePilot real Worker + D1 flows', () => {
     await expect(card).toHaveCount(0);
     const transactions = await (await page.request.get('/transactions')).json();
     expect(transactions.some((tx: any) => tx.id === txId)).toBe(false);
+  });
+
+  test('removes a category after confirming', async ({ page }, testInfo) => {
+    const project = testInfo.project.name;
+    const name = `CI Remove Cat ${project}`;
+    await page.goto('/');
+    await waitForHome(page);
+    await openTab(page, 'Categories');
+    await page.getByRole('button', { name: `Remove category ${name}` }).click();
+    const removed = page.waitForResponse(r => r.url().endsWith(`/categories/ci-cat-remove-${project}`) && r.request().method() === 'DELETE');
+    await page.getByRole('alertdialog', { name: 'Remove this category?' }).getByRole('button', { name: 'Remove' }).click();
+    expect((await removed).ok()).toBe(true);
+    await expect(page.getByRole('button', { name: `Remove category ${name}` })).toHaveCount(0);
+    const boot = await (await page.request.get('/bootstrap')).json();
+    expect(boot.categories.some((c: any) => c.name === name)).toBe(false);
   });
 
   test('manually adds equal and unequal splits with chosen friends', async ({ page }, testInfo) => {

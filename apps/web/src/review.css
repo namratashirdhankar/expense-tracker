@@ -196,3 +196,10 @@
 .review-split-summary { margin:0; font-size:.9em; opacity:.85; }
 .review-remove { display:block; margin:6px auto 0; font-size:.9em; opacity:.8; }
 .tx-delete { margin-top:4px; font-size:.85em; opacity:.75; }
+
+/* Cards must never grow past the screen: the category chip row scrolls inside the card instead.
+   (A grid track of 1fr has an automatic minimum, so a long chip row used to widen the whole card.) */
+.review-list { grid-template-columns:minmax(0,1fr); }
+.review-list > .review-card { min-width:0; max-width:100%; }
+.review-tag-panel, .review-category-chips { min-width:0; max-width:100%; }
+.category-remove { margin-top:4px; }

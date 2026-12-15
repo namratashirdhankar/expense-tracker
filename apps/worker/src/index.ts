@@ -538,8 +538,14 @@ async function handleApi(request: Request, env: Env, user: AuthUser): Promise<Re
     const body: any = await request.json();
     const name = String(body.name || '').trim();
     if (!name) return json({ error: 'Category name is required' }, 400);
-    const existing = await env.DB.prepare('SELECT id FROM categories WHERE user_id = ? AND lower(name) = lower(?)').bind(user.id, name).first<Row>();
-    if (existing) return json({ error: 'Category already exists' }, 409);
+    const existing = await env.DB.prepare('SELECT id, archived FROM categories WHERE user_id = ? AND lower(name) = lower(?)').bind(user.id, name).first<Row>();
+    if (existing && !Number(existing.archived)) return json({ error: 'Category already exists' }, 409);
+    if (existing) {
+      // A removed (archived) category with this name comes back, with its subcategories and history.
+      await env.DB.prepare('UPDATE categories SET archived = 0 WHERE id = ? AND user_id = ?').bind(existing.id, user.id).run();
+      const categories = await categoriesForUser(env, user.id);
+      return json(categories.find(c => c.id === existing.id), 201);
+    }
     const id = crypto.randomUUID();
     await env.DB.prepare('INSERT INTO categories (id, user_id, name, icon, kind, monthly_limit, archived) VALUES (?, ?, ?, ?, ?, ?, 0)')
       .bind(id, user.id, name, body.icon || '✨', body.kind || 'expense', body.monthlyLimit ? Number(body.monthlyLimit) : null).run();

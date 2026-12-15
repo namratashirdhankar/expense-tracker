@@ -204,3 +204,23 @@ describe('DELETE /transactions/:id', () => {
     expect((await call('DELETE', '/transactions/del-1')).status).toBe(404);
   });
 });
+
+describe('DELETE /categories/:id', () => {
+  it('archives your category, drops its merchant rules, keeps history, and restores it on re-create', async () => {
+    expense('cat-hist', 'u1', 120, 'travel');
+    sqlite.exec(`INSERT INTO merchant_rules (id,user_id,merchant_key,merchant_name,category_id,created_at,updated_at) VALUES ('r-travel','u1','uber','Uber','travel','2026-12-01','2026-12-01');`);
+
+    expect((await call('DELETE', '/categories/travel', undefined, 's2')).status).toBe(404); // not u2's
+    expect((await call('DELETE', '/categories/travel')).status).toBe(200);
+    expect((await call('DELETE', '/categories/travel')).status).toBe(404); // already removed
+
+    const boot = await (await call('GET', '/bootstrap')).json() as any;
+    expect(boot.categories.map((c: any) => c.id)).not.toContain('travel');
+    expect(sqlite.prepare("SELECT COUNT(*) AS n FROM merchant_rules WHERE id = 'r-travel'").get()).toEqual({ n: 0 });
+    expect(sqlite.prepare("SELECT category_id FROM transactions WHERE id = 'cat-hist'").get()).toEqual({ category_id: 'travel' });
+
+    const again = await call('POST', '/categories', { name: 'travel', kind: 'expense' });
+    expect(again.status).toBe(201);
+    expect(((await again.json()) as any).id).toBe('travel');
+  });
+});

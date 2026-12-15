@@ -348,6 +348,7 @@ export default {
       || /^\/friends\/[^/]+$/.test(path)
       || /^\/review\/[^/]+\/approve$/.test(path)
       || /^\/transactions\/[^/]+$/.test(path)
+      || /^\/categories\/[^/]+$/.test(path)
       || /^\/review\/[^/]+\/category$/.test(path)
       || isMerchantRulesPath(path);
 
@@ -626,6 +627,20 @@ export default {
         await env.DB.batch([
           env.DB.prepare("UPDATE imported_messages SET confidence = 'ignored', transaction_id = NULL WHERE transaction_id = ? AND user_id = ?").bind(id, userId),
           env.DB.prepare('DELETE FROM transactions WHERE id = ? AND user_id = ?').bind(id, userId),
+        ]);
+        return json({ ok: true, id });
+      }
+
+      // Remove a category: it is archived, not erased, so past transactions keep it. Merchant rules that would keep
+      // filling it in are deleted. Creating a category with the same name later brings it back.
+      const categoryRemoveMatch = path.match(/^\/categories\/([^/]+)$/);
+      if (categoryRemoveMatch && request.method === 'DELETE') {
+        const id = decodeURIComponent(categoryRemoveMatch[1]);
+        const category = await env.DB.prepare('SELECT id FROM categories WHERE id = ? AND user_id = ? AND archived = 0').bind(id, userId).first<Row>();
+        if (!category) return json({ error: 'Category not found' }, 404);
+        await env.DB.batch([
+          env.DB.prepare('UPDATE categories SET archived = 1 WHERE id = ? AND user_id = ?').bind(id, userId),
+          env.DB.prepare('DELETE FROM merchant_rules WHERE category_id = ? AND user_id = ?').bind(id, userId),
         ]);
         return json({ ok: true, id });
       }

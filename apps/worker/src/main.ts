@@ -416,7 +416,7 @@ export async function syncGmailV2(env: Env, user: AuthUser, accessToken?: string
     const category = rule
       ? { id: rule.categoryId }
       : await env.DB.prepare(
-        'SELECT id FROM categories WHERE user_id = ? AND name = ? LIMIT 1',
+        'SELECT id FROM categories WHERE user_id = ? AND name = ? AND archived = 0 LIMIT 1',
       ).bind(user.id, categoryName).first<Row>();
     const confidence = rule || categoryName !== 'Other' ? 'high' : 'medium';
     const accountId = await accountForSender(env, user.id, sender);
