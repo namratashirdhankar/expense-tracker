@@ -76,6 +76,8 @@ async function getFreshAccessToken(env: Env, userId: string) {
   });
   const body: any = await response.json();
   if (!response.ok || !body.access_token) {
+    // invalid_grant: Google revoked or expired the refresh token. Apps in Google's "Testing" mode lose it after 7 days.
+    if (body.error === 'invalid_grant') throw new Error('Gmail access has expired. Sign out and sign in with Google again to reconnect Gmail.');
     throw new Error(body.error_description || 'Unable to refresh Google access');
   }
   return body.access_token as string;
