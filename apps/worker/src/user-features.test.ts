@@ -202,6 +202,13 @@ describe('DELETE /transactions/:id', () => {
     expect(sqlite.prepare("SELECT confidence, transaction_id FROM imported_messages WHERE id = 'm1'").get()).toEqual({ confidence: 'ignored', transaction_id: null });
     expect(sqlite.prepare("SELECT COUNT(*) AS n FROM transactions WHERE id = 'other-user'").get()).toEqual({ n: 1 });
     expect((await call('DELETE', '/transactions/del-1')).status).toBe(404);
+
+    // Deleting the last transaction of an email-sender account hides that account; bank accounts in use stay.
+    sqlite.exec(`INSERT INTO accounts (id,user_id,name,type,provider) VALUES ('acc-news','u1','MEDIUM alerts','email_import','MEDIUM'),('acc-bank','u1','HDFC alerts','email_import','HDFC');`);
+    expense('news-1', 'u1', 5, 'food'); expense('bank-1', 'u1', 50, 'food'); expense('bank-2', 'u1', 60, 'food');
+    sqlite.exec(`UPDATE transactions SET account_id = 'acc-news' WHERE id = 'news-1'; UPDATE transactions SET account_id = 'acc-bank' WHERE id IN ('bank-1','bank-2');`);
+    await call('DELETE', '/transactions/news-1'); await call('DELETE', '/transactions/bank-1');
+    expect(sqlite.prepare("SELECT id, active FROM accounts WHERE id IN ('acc-news','acc-bank') ORDER BY id").all()).toEqual([{ id: 'acc-bank', active: 1 }, { id: 'acc-news', active: 0 }]);
   });
 });
 

@@ -622,11 +622,14 @@ export default {
       const deleteMatch = path.match(/^\/transactions\/([^/]+)$/);
       if (deleteMatch && request.method === 'DELETE') {
         const id = decodeURIComponent(deleteMatch[1]);
-        const existing = await env.DB.prepare('SELECT id FROM transactions WHERE id = ? AND user_id = ?').bind(id, userId).first<Row>();
+        const existing = await env.DB.prepare('SELECT id, account_id FROM transactions WHERE id = ? AND user_id = ?').bind(id, userId).first<Row>();
         if (!existing) return json({ error: 'Transaction not found' }, 404);
         await env.DB.batch([
           env.DB.prepare("UPDATE imported_messages SET confidence = 'ignored', transaction_id = NULL WHERE transaction_id = ? AND user_id = ?").bind(id, userId),
           env.DB.prepare('DELETE FROM transactions WHERE id = ? AND user_id = ?').bind(id, userId),
+          // An account created only for an email sender ("<SENDER> alerts") is hidden once nothing uses it.
+          env.DB.prepare(`UPDATE accounts SET active = 0 WHERE id = ? AND user_id = ? AND type = 'email_import'
+            AND NOT EXISTS (SELECT 1 FROM transactions t WHERE t.account_id = accounts.id OR t.transfer_account_id = accounts.id)`).bind(existing.account_id ?? null, userId),
         ]);
         return json({ ok: true, id });
       }
