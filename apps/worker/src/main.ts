@@ -283,6 +283,18 @@ async function markUnparsed(env: Env, userId: string, messageId: string, sender:
   `).bind(crypto.randomUUID(), userId, messageId, sender, subject).run();
 }
 
+/**
+ * Remembers a candidate email that is not a bank transaction so later syncs skip it without fetching it again.
+ * Only the message id is kept: the sender and subject of non-bank mail (newsletters, receipts) are not stored.
+ */
+async function markIgnored(env: Env, userId: string, messageId: string) {
+  await env.DB.prepare(`
+    INSERT INTO imported_messages (id, user_id, provider, provider_message_id, sender, subject, confidence)
+    VALUES (?, ?, 'gmail', ?, NULL, NULL, 'ignored')
+    ON CONFLICT(user_id, provider, provider_message_id) DO NOTHING
+  `).bind(crypto.randomUUID(), userId, messageId).run();
+}
+
 async function markDuplicate(env: Env, userId: string, messageId: string, sender: string, subject: string) {
   await env.DB.prepare(`
     INSERT INTO imported_messages (id, user_id, provider, provider_message_id, sender, subject, confidence)
@@ -292,8 +304,8 @@ async function markDuplicate(env: Env, userId: string, messageId: string, sender
   `).bind(crypto.randomUUID(), userId, messageId, sender, subject).run();
 }
 
-async function syncGmailV2(env: Env, user: AuthUser) {
-  const token = await getFreshAccessToken(env, user.id);
+export async function syncGmailV2(env: Env, user: AuthUser, accessToken?: string) {
+  const token = accessToken || await getFreshAccessToken(env, user.id);
   const messageIds = await listCandidateMessageIds(token);
 
   let imported = 0;
@@ -302,6 +314,7 @@ async function syncGmailV2(env: Env, user: AuthUser) {
   let alreadyImported = 0;
   let ignoredNonBank = 0;
   let gmailFetches = 0;
+  let more = false;
 
   // Keep comfortably below Cloudflare's per-invocation subrequest ceiling.
   const MAX_MESSAGE_FETCHES = 25;
@@ -321,7 +334,17 @@ async function syncGmailV2(env: Env, user: AuthUser) {
       duplicates++;
       continue;
     }
-    if (gmailFetches >= MAX_MESSAGE_FETCHES) break;
+    // Already checked and skipped (not a bank transaction, or no amount found): don't spend the fetch budget again,
+    // otherwise the same skipped emails use up every sync and older bank alerts are never reached.
+    if (existingMessage?.confidence === 'ignored') {
+      ignoredNonBank++;
+      continue;
+    }
+    if (existingMessage?.confidence === 'low') {
+      unparsed++;
+      continue;
+    }
+    if (gmailFetches >= MAX_MESSAGE_FETCHES) { more = true; break; }
 
     gmailFetches++;
     const response = await fetch(
@@ -342,6 +365,7 @@ async function syncGmailV2(env: Env, user: AuthUser) {
     // Final guard: even if Gmail search matched loosely, never import merchant
     // receipts, newsletters or other non-bank email.
     if (!isBankSender(sender) || !isBankTransactionContent(combined)) {
+      await markIgnored(env, user.id, messageId);
       ignoredNonBank++;
       continue;
     }
@@ -445,6 +469,7 @@ async function syncGmailV2(env: Env, user: AuthUser) {
     alreadyImported,
     ignoredNonBank,
     checked: gmailFetches,
+    more,
     candidateMessages: messageIds.length,
   };
 }

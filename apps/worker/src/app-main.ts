@@ -347,6 +347,7 @@ export default {
       || path === '/settings/monthly-spending-limit'
       || /^\/friends\/[^/]+$/.test(path)
       || /^\/review\/[^/]+\/approve$/.test(path)
+      || /^\/transactions\/[^/]+$/.test(path)
       || /^\/review\/[^/]+\/category$/.test(path)
       || isMerchantRulesPath(path);
 
@@ -612,6 +613,21 @@ export default {
         // Learn: upsert the merchant rule and tell the UI how many other transactions it could recategorize.
         const rule = await learnFromCategoryChange(env.DB, userId, transaction, categoryId, validated.subcategoryId);
         return json({ ok: true, id, categoryId, subcategoryId: validated.subcategoryId, rule });
+      }
+
+      // Delete one of your transactions (a wrong entry, a duplicate, or an email that wasn't really a transaction).
+      // Splits and tags go with it (ON DELETE CASCADE). The source email/CSV row is kept as 'ignored' so a later
+      // sync does not import it again.
+      const deleteMatch = path.match(/^\/transactions\/([^/]+)$/);
+      if (deleteMatch && request.method === 'DELETE') {
+        const id = decodeURIComponent(deleteMatch[1]);
+        const existing = await env.DB.prepare('SELECT id FROM transactions WHERE id = ? AND user_id = ?').bind(id, userId).first<Row>();
+        if (!existing) return json({ error: 'Transaction not found' }, 404);
+        await env.DB.batch([
+          env.DB.prepare("UPDATE imported_messages SET confidence = 'ignored', transaction_id = NULL WHERE transaction_id = ? AND user_id = ?").bind(id, userId),
+          env.DB.prepare('DELETE FROM transactions WHERE id = ? AND user_id = ?').bind(id, userId),
+        ]);
+        return json({ ok: true, id });
       }
 
       const approveMatch = path.match(/^\/review\/([^/]+)\/approve$/);

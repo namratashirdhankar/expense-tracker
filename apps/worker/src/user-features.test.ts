@@ -188,3 +188,19 @@ describe('data export and account deletion', () => {
     expect((await call('GET', '/friends', undefined, 's1')).status).toBe(401);
   });
 });
+
+describe('DELETE /transactions/:id', () => {
+  it('deletes only your own transaction, with its splits and tags, and keeps its email from being re-imported', async () => {
+    splitExpense('del-1', 'u1', 900, 300, 'sh');
+    sqlite.exec(`INSERT INTO imported_messages (id,user_id,provider,provider_message_id,sender,subject,confidence,transaction_id) VALUES ('m1','u1','gmail','gm-1','bank','UPI','high','del-1');`);
+    expense('other-user', 'u2', 50, 'food');
+
+    expect((await call('DELETE', '/transactions/other-user')).status).toBe(404);
+    expect((await call('DELETE', '/transactions/del-1')).status).toBe(200);
+    expect(sqlite.prepare("SELECT COUNT(*) AS n FROM transactions WHERE id = 'del-1'").get()).toEqual({ n: 0 });
+    expect(sqlite.prepare("SELECT COUNT(*) AS n FROM transaction_splits WHERE transaction_id = 'del-1'").get()).toEqual({ n: 0 });
+    expect(sqlite.prepare("SELECT confidence, transaction_id FROM imported_messages WHERE id = 'm1'").get()).toEqual({ confidence: 'ignored', transaction_id: null });
+    expect(sqlite.prepare("SELECT COUNT(*) AS n FROM transactions WHERE id = 'other-user'").get()).toEqual({ n: 1 });
+    expect((await call('DELETE', '/transactions/del-1')).status).toBe(404);
+  });
+});

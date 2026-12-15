@@ -194,3 +194,5 @@
 .review-split-toggle small { font-weight:400; opacity:.7; }
 .review-split .friend-picker { margin:0; }
 .review-split-summary { margin:0; font-size:.9em; opacity:.85; }
+.review-remove { display:block; margin:6px auto 0; font-size:.9em; opacity:.8; }
+.tx-delete { margin-top:4px; font-size:.85em; opacity:.75; }

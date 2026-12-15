@@ -246,6 +246,29 @@ test.describe('ExpensePilot real Worker + D1 flows', () => {
     expect(again.status()).toBe(409);
   });
 
+  test('removes a junk Review item after confirming', async ({ page }, testInfo) => {
+    const project = testInfo.project.name;
+    const txId = `ci-e2e-remove-${project}`;
+    const merchant = `CI Remove ${project}`;
+    await page.goto('/');
+    await waitForHome(page);
+    await openTab(page, 'Review');
+    const card = page.locator('.review-card').filter({ has: page.getByText(merchant, { exact: true }) });
+    await expect(card).toHaveCount(1);
+    await card.getByRole('button', { name: `Remove ${merchant}` }).click();
+    const dialog = page.getByRole('alertdialog', { name: 'Remove this transaction?' });
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await expect(card).toHaveCount(1);
+    await card.getByRole('button', { name: `Remove ${merchant}` }).click();
+    const deleted = page.waitForResponse(r => r.url().endsWith(`/transactions/${txId}`) && r.request().method() === 'DELETE');
+    await page.getByRole('alertdialog', { name: 'Remove this transaction?' }).getByRole('button', { name: 'Remove' }).click();
+    expect((await deleted).ok()).toBe(true);
+    await expect(card).toHaveCount(0);
+    const transactions = await (await page.request.get('/transactions')).json();
+    expect(transactions.some((tx: any) => tx.id === txId)).toBe(false);
+  });
+
   test('manually adds equal and unequal splits with chosen friends', async ({ page }, testInfo) => {
     const suffix = `${testInfo.project.name}-${Date.now()}`;
     await page.goto('/');
