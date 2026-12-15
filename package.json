@@ -18,6 +18,10 @@
     "test": "npm --workspace apps/web run test && npm run test:worker"
   },
   "devDependencies": {
-    "vitest": "^5.1.2"
+    "vitest": "^5.1.2",
+    "wrangler": "4.163.0"
+  },
+  "overrides": {
+    "ws": "^8.22.3"
   }
 }
