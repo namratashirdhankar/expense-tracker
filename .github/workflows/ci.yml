@@ -82,7 +82,12 @@ jobs:
               ('ci-e2e-review-chromium','ci-user',875,'INR','EXPENSE','PENDING','CI review chromium','CI Review chromium','2026-10-12T11:00:00Z','ci-food','ci-dining','ci-hdfc','2026-10-12T11:00:00Z','2026-10-12T11:00:00Z'),
               ('ci-e2e-review-firefox','ci-user',875,'INR','EXPENSE','PENDING','CI review firefox','CI Review firefox','2026-10-12T11:00:00Z','ci-food','ci-dining','ci-hdfc','2026-10-12T11:00:00Z','2026-10-12T11:00:00Z'),
               ('ci-e2e-review-webkit','ci-user',875,'INR','EXPENSE','PENDING','CI review webkit','CI Review webkit','2026-10-12T11:00:00Z','ci-food','ci-dining','ci-hdfc','2026-10-12T11:00:00Z','2026-10-12T11:00:00Z'),
-              ('ci-e2e-review-mobile-chrome','ci-user',875,'INR','EXPENSE','PENDING','CI review mobile-chrome','CI Review mobile-chrome','2026-10-12T11:00:00Z','ci-food','ci-dining','ci-hdfc','2026-10-12T11:00:00Z','2026-10-12T11:00:00Z');
+              ('ci-e2e-review-mobile-chrome','ci-user',875,'INR','EXPENSE','PENDING','CI review mobile-chrome','CI Review mobile-chrome','2026-10-12T11:00:00Z','ci-food','ci-dining','ci-hdfc','2026-10-12T11:00:00Z','2026-10-12T11:00:00Z'),
+              -- Split from Review: one pending expense per project, split equally with two friends on approval.
+              ('ci-e2e-review-split-chromium','ci-user',900,'INR','EXPENSE','PENDING','CI split chromium','CI Split chromium','2026-10-12T12:00:00Z','ci-food','ci-dining','ci-hdfc','2026-10-12T12:00:00Z','2026-10-12T12:00:00Z'),
+              ('ci-e2e-review-split-firefox','ci-user',900,'INR','EXPENSE','PENDING','CI split firefox','CI Split firefox','2026-10-12T12:00:00Z','ci-food','ci-dining','ci-hdfc','2026-10-12T12:00:00Z','2026-10-12T12:00:00Z'),
+              ('ci-e2e-review-split-webkit','ci-user',900,'INR','EXPENSE','PENDING','CI split webkit','CI Split webkit','2026-10-12T12:00:00Z','ci-food','ci-dining','ci-hdfc','2026-10-12T12:00:00Z','2026-10-12T12:00:00Z'),
+              ('ci-e2e-review-split-mobile-chrome','ci-user',900,'INR','EXPENSE','PENDING','CI split mobile-chrome','CI Split mobile-chrome','2026-10-12T12:00:00Z','ci-food','ci-dining','ci-hdfc','2026-10-12T12:00:00Z','2026-10-12T12:00:00Z');
 
             -- Merchant rules: one merchant per Playwright project (A is recategorized in Review; B pending and
             -- C approved are the 'other' transactions), plus a Zomato pair for the curl checks. These rows have no

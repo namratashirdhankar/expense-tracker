@@ -1,3 +1,5 @@
+> **Status note (2026-12-15):** this is the original plan. The app was built on Cloudflare Workers + D1 instead of NestJS/PostgreSQL, and most features below are implemented. Track current status in [docs/roadmap.md](docs/roadmap.md).
+
 # Expense Tracker — Product & Technical Plan
 
 ## 1. Product vision

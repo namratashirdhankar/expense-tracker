@@ -215,6 +215,37 @@ test.describe('ExpensePilot real Worker + D1 flows', () => {
     await expect(page.getByText('₹65,000', { exact: true })).toBeVisible();
   });
 
+  test('splits a Review Inbox expense with friends while approving it', async ({ page }, testInfo) => {
+    const project = testInfo.project.name;
+    const txId = `ci-e2e-review-split-${project}`;
+    const merchant = `CI Split ${project}`;
+    const before = await (await page.request.get('/dashboard')).json();
+    await page.goto('/');
+    await waitForHome(page);
+    await openTab(page, 'Review');
+    const card = page.locator('.review-card').filter({ has: page.getByText(merchant, { exact: true }) });
+    await expect(card).toHaveCount(1);
+    await card.getByLabel(`Split ${merchant} with friends`).check();
+    await card.getByLabel(`Split ${merchant} with Shashank`).check();
+    await card.getByLabel(`Split ${merchant} with Om`).check();
+    await expect(card.getByText('Your share ₹300')).toBeVisible();
+    const approved = page.waitForResponse(r => r.url().includes(`/review/${txId}/approve`) && r.request().method() === 'PATCH');
+    await card.getByRole('button', { name: 'Approve' }).click();
+    expect((await approved).ok()).toBe(true);
+    await expect(card).toHaveCount(0);
+    const transactions = await (await page.request.get('/transactions')).json();
+    const tx = transactions.find((row: any) => row.id === txId);
+    expect(tx.reviewStatus).toBe('APPROVED');
+    expect(tx.type).toBe('FRIEND_EXPENSE');
+    expect(tx.splits).toHaveLength(3);
+    expect(tx.splits.find((s: any) => s.isUser).amount).toBe(300);
+    const after = await (await page.request.get('/dashboard')).json();
+    expect(after.receivable - before.receivable).toBeGreaterThanOrEqual(600 - 0.01);
+    // A second split of the same transaction is refused.
+    const again = await page.request.patch(`/review/${txId}/approve`, { data: { split: [{ label: 'Me', amount: 900, isUser: true }] }, headers: { origin: new URL(page.url()).origin } });
+    expect(again.status()).toBe(409);
+  });
+
   test('manually adds equal and unequal splits with chosen friends', async ({ page }, testInfo) => {
     const suffix = `${testInfo.project.name}-${Date.now()}`;
     await page.goto('/');

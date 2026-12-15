@@ -16,5 +16,8 @@
     "db:d1:remote": "npm --workspace apps/worker run db:migrate:remote",
     "test:worker": "vitest run apps/worker/src",
     "test": "npm --workspace apps/web run test && npm run test:worker"
+  },
+  "devDependencies": {
+    "vitest": "^5.1.2"
   }
 }

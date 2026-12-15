@@ -35,7 +35,11 @@ export const dateLabel = (value:string) => {
 /** "12 Oct 2026, 4:05 pm IST": date and time in India time (chat confirmations). */
 export const dateTimeLabel = (value:string) => {
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : `${new Intl.DateTimeFormat('en-IN', { dateStyle:'medium', timeStyle:'short', timeZone:'Asia/Kolkata' }).format(date)} IST`;
+  if (Number.isNaN(date.getTime())) return value;
+  // Built from parts so every browser and ICU version prints the same "7 Dec 2026, 1:30 am IST".
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-IN', { day:'numeric', month:'short', year:'numeric', hour:'numeric', minute:'2-digit', hour12:true, timeZone:'Asia/Kolkata' })
+    .formatToParts(date).map(part => [part.type, part.value]));
+  return `${parts.day} ${parts.month} ${parts.year}, ${parts.hour}:${parts.minute} ${String(parts.dayPeriod || '').toLowerCase()} IST`;
 };
 
 /** "2026-10" for the given instant in India time (the app's month boundary). */

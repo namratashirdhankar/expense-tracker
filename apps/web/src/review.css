@@ -187,3 +187,10 @@
   .review-context-row{align-items:flex-start;flex-direction:column}
   .review-source{text-align:left}
 }
+
+/* Split from Review */
+.review-split { display:grid; gap:8px; margin:8px 0; }
+.review-split-toggle { display:flex; align-items:center; gap:8px; font-weight:600; cursor:pointer; }
+.review-split-toggle small { font-weight:400; opacity:.7; }
+.review-split .friend-picker { margin:0; }
+.review-split-summary { margin:0; font-size:.9em; opacity:.85; }

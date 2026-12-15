@@ -2,23 +2,14 @@
 
 Prioritized backlog based on a product comparison with Fold Money. Priority: **P0** = do next, **P1** = soon, **P2** = later.
 
-## Current priorities (as of 2026-11-30)
+## Current priorities (as of 2026-12-15)
 
-1. [ ] **Fix CI.** Browser e2e tests have failed on every push since 2026-10-17, so deploys to Cloudflare are skipped and the live site is stuck on the Oct 17 version.
-   - [x] Make the "Add transaction" selector unambiguous (`apps/web/e2e/app.spec.ts:44`) (PR #3)
-   - [x] Fix the split test timeout (`apps/web/e2e/app.spec.ts:86`): hidden switch input + save-bar overlap (PR #3)
-   - [x] Give each Playwright project its own data so projects don't share state (PR #3)
-   - [x] Run `apps/worker/src/agent.test.ts` in CI (AI assistant PR, `feat/ai-assistant`; the step is now "Run Worker unit tests")
-2. [ ] **Verify the live site** after the deploy: `/health`, Google sign-in, dashboard, add expense, Review.
-3. [ ] **Ship the AI assistant.** (branch `feat/ai-assistant`, see `docs/expense-agent.md`)
-   - [x] Review and fix the agent code (confirm idempotency, origin/auth checks, model output validation)
-   - [x] Retention cleanup: daily Cron Trigger deletes `agent_drafts` > 1 day and `agent_audit` > 90 days (migration 0007)
-   - [x] Move the assistant entry point to the header so the bottom nav fits on a 360px phone
-   - [x] Unit tests in CI and e2e tests that need no OpenAI key
-   - [ ] Set `OPENAI_API_KEY` with `npx wrangler secret put OPENAI_API_KEY`
-   - [ ] Merge the PR so the deploy job applies migrations 0006/0007 and deploys the Worker and cron
-4. [x] **Merchant rules** (branch `feat/merchant-rules`, see P0 below)
-5. [x] **Merchant name normalization and tags** (normalization on `feat/merchant-rules`; tags in migration 0013)
+Done since 2026-11-30: CI is green and deploys on every push to `main`; the live site answers `/health` and Google sign-in works; the AI assistant shipped through the shared agent platform (PR #8, with dates other than "now"); merchant rules, normalization and tags shipped.
+
+1. [ ] **Live signed-in check** on the production site: Gmail sync (and a second sync for duplicates), AI chat totals vs. the dashboard, search/filters/export.
+2. [ ] **Google OAuth verification** so other users don't see "Google hasn't verified this app" (needed only before opening sign-up beyond test users).
+3. [x] **Split from Review** (equal split, you paid) — see Splits & friends below.
+4. [ ] **Settle up via UPI deep link**, then group expenses.
 
 ## P0 — Smarter categorization (no new integrations needed)
 
@@ -62,7 +53,7 @@ Prioritized backlog based on a product comparison with Fold Money. Priority: **P
 
 ## P1 — Splits & friends (our differentiator vs Fold)
 
-- [ ] Split directly from a Review Inbox item in one tap
+- [x] Split directly from a Review Inbox item: "Split with friends" on the card, pick friends, approve; splits equally with you as the payer (`PATCH /review/:id/approve` with `split`). Unequal splits still go through Add
 - [x] **Record settlements** with friends: full or partial, with history and undo (migration 0012)
 - [ ] **Settle up via UPI deep link** (`upi://pay?...`) to pay or request a friend
 - [ ] Group expenses (trips, flatmates) with group balances
@@ -87,9 +78,18 @@ Prioritized backlog based on a product comparison with Fold Money. Priority: **P
 
 - [x] Questions over spending using server-computed summaries; category-specific questions use the shared agent platform.
 - [x] Find, edit and delete transactions from chat via the shared agent platform (approval card before every write; see `docs/SETUP.md`)
-- [ ] Support expense dates other than "now"
+- [x] Support expense dates other than "now" (shared agent `occurredAt`)
 - [ ] Budget suggestions based on past spending
 - [x] Keep confirm-before-saving behavior for any write
+
+## P2 — Integrations
+
+- [ ] **ChatGPT connector via MCP.** Expose a remote MCP server so ChatGPT can read and (with approval) change the signed-in user's ExpensePilot data.
+  - [ ] Decide scope: read-only first, or also add/edit transactions with approval in the app
+  - [ ] Decide hosting: inside the Worker, or a separate service
+  - [ ] OAuth sign-in that acts only as the linked user; per-user tokens, revocable from the app
+  - [ ] Tools: list transactions, monthly summary, and proposed writes that need in-app confirmation
+  - [ ] Privacy: document what is sent to ChatGPT and add it to the Data & permissions screen
 
 ## P2 — Account Aggregator (long term)
 

@@ -264,6 +264,44 @@ async function friendOwnedByUser(env: Env, userId: string, friendId: string) {
   return env.DB.prepare('SELECT id, name FROM friends WHERE id = ? AND user_id = ?').bind(friendId, userId).first<Row>();
 }
 
+type NormalizedSplit = { label: string; amount: number; isUser: boolean; friendId: string | null };
+
+/** Validates a split payload: your share exactly once, each friend once and owned by you, amounts adding up to the total. */
+async function normalizeSplits(env: Env, userId: string, rawSplits: any[], amount: number): Promise<{ splits: NormalizedSplit[]; friendIds: Set<string> } | { error: Response }> {
+  const splits: NormalizedSplit[] = [];
+  const friendIds = new Set<string>();
+  let userSplitCount = 0;
+  let splitTotal = 0;
+  for (const split of rawSplits) {
+    const splitAmount = Number(split?.amount);
+    if (!Number.isFinite(splitAmount) || splitAmount < 0) return { error: json({ error: 'Every split amount must be valid.' }, 400) };
+    if (split?.isUser) {
+      userSplitCount += 1;
+      splits.push({ label: 'Me', amount: splitAmount, isUser: true, friendId: null });
+    } else {
+      const friendId = split?.friendId ? String(split.friendId) : null;
+      if (!friendId) return { error: json({ error: 'Each friend split must identify a friend.' }, 400) };
+      if (friendIds.has(friendId)) return { error: json({ error: 'A friend can only appear once in a split.' }, 400) };
+      const friend = await friendOwnedByUser(env, userId, friendId);
+      if (!friend) return { error: json({ error: 'Split friend not found.' }, 400) };
+      friendIds.add(friendId);
+      splits.push({ label: String(friend.name), amount: splitAmount, isUser: false, friendId });
+    }
+    splitTotal += splitAmount;
+  }
+  if (userSplitCount !== 1) return { error: json({ error: 'A split must include your share exactly once.' }, 400) };
+  if (friendIds.size === 0) return { error: json({ error: 'Choose at least one friend to split with.' }, 400) };
+  if (Math.abs(splitTotal - amount) > 0.01) return { error: json({ error: 'Split amounts must add up to the transaction total.' }, 400) };
+  return { splits, friendIds };
+}
+
+function splitInsertStatements(env: Env, transactionId: string, splits: NormalizedSplit[]) {
+  return splits.map(split => env.DB.prepare(`
+    INSERT INTO transaction_splits (id, transaction_id, friend_id, label, amount, is_user)
+    VALUES (?, ?, ?, ?, ?, ?)
+  `).bind(crypto.randomUUID(), transactionId, split.friendId, split.label, split.amount, split.isUser ? 1 : 0));
+}
+
 // Spreadsheets run cells that start with = + - @ tab or CR as formulas. Prefix those with an apostrophe (OWASP),
 // then quote the cell so commas and newlines stay inside it.
 export function csvCell(value: unknown) {
@@ -467,37 +505,16 @@ export default {
         const hasSplit = requestedType === 'EXPENSE' && rawSplits.length > 0;
         let type = requestedType;
         let paidByFriendId: string | null = null;
-        const normalizedSplits: any[] = [];
+        const normalizedSplits: NormalizedSplit[] = [];
 
         if (hasSplit) {
           type = 'FRIEND_EXPENSE';
-          let userSplitCount = 0;
-          let splitTotal = 0;
-          const friendIds = new Set<string>();
-          for (const split of rawSplits) {
-            const splitAmount = Number(split.amount);
-            if (!Number.isFinite(splitAmount) || splitAmount < 0) return json({ error: 'Every split amount must be valid.' }, 400);
-            const isUser = Boolean(split.isUser);
-            const friendId = split.friendId ? String(split.friendId) : null;
-            if (isUser) {
-              userSplitCount += 1;
-              normalizedSplits.push({ label: 'Me', amount: splitAmount, isUser: true, friendId: null });
-            } else {
-              if (!friendId) return json({ error: 'Each friend split must identify a friend.' }, 400);
-              if (friendIds.has(friendId)) return json({ error: 'A friend can only appear once in a split.' }, 400);
-              const friend = await friendOwnedByUser(env, userId, friendId);
-              if (!friend) return json({ error: 'Split friend not found.' }, 400);
-              friendIds.add(friendId);
-              normalizedSplits.push({ label: friend.name, amount: splitAmount, isUser: false, friendId });
-            }
-            splitTotal += splitAmount;
-          }
-          if (userSplitCount !== 1) return json({ error: 'A split must include your share exactly once.' }, 400);
-          if (Math.abs(splitTotal - amount) > 0.01) return json({ error: 'Split amounts must add up to the transaction total.' }, 400);
-
+          const validated = await normalizeSplits(env, userId, rawSplits, amount);
+          if ('error' in validated) return validated.error;
+          normalizedSplits.push(...validated.splits);
           if (body.paidByFriendId) {
             paidByFriendId = String(body.paidByFriendId);
-            if (!friendIds.has(paidByFriendId)) return json({ error: 'The friend who paid must be included in this split.' }, 400);
+            if (!validated.friendIds.has(paidByFriendId)) return json({ error: 'The friend who paid must be included in this split.' }, 400);
           }
         } else if (body.paidByFriendId) {
           return json({ error: 'A friend payer can only be used on a split expense.' }, 400);
@@ -517,14 +534,7 @@ export default {
           categoryId, subcategoryId, rule ? 'rule' : null, paidByFriendId ? null : accountId, requestedType === 'TRANSFER' ? transferAccountId : null,
           paidByFriendId, body.note || null, now, now,
         );
-        const statements = [insert];
-        for (const split of normalizedSplits) {
-          statements.push(env.DB.prepare(`
-            INSERT INTO transaction_splits (id, transaction_id, friend_id, label, amount, is_user)
-            VALUES (?, ?, ?, ?, ?, ?)
-          `).bind(crypto.randomUUID(), id, split.friendId, split.label, split.amount, split.isUser ? 1 : 0));
-        }
-        await env.DB.batch(statements);
+        await env.DB.batch([insert, ...splitInsertStatements(env, id, normalizedSplits)]);
         const created = (await transactionsForUser(env, userId)).find(tx => tx.id === id);
         return json(created, 201);
       }
@@ -608,12 +618,30 @@ export default {
       if (request.method === 'PATCH' && approveMatch) {
         const id = decodeURIComponent(approveMatch[1]);
         const existing = await env.DB.prepare(
-          'SELECT id, type, review_status, category_id, subcategory_id, merchant, merchant_raw, merchant_key, description FROM transactions WHERE id = ? AND user_id = ?',
+          'SELECT id, type, amount, review_status, category_id, subcategory_id, merchant, merchant_raw, merchant_key, description FROM transactions WHERE id = ? AND user_id = ?',
         ).bind(id, userId).first<Row>();
         if (!existing) return json({ error: 'Transaction not found' }, 404);
 
         const body: any = await request.json().catch(() => ({}));
         const hasCategoryUpdate = Object.prototype.hasOwnProperty.call(body, 'categoryId') || Object.prototype.hasOwnProperty.call(body, 'subcategoryId');
+
+        // Split from Review: an imported or pending expense you paid can be shared with friends as it is approved.
+        const splitStatements: D1PreparedStatement[] = [];
+        const rawReviewSplits = Array.isArray(body.split) ? body.split : [];
+        if (rawReviewSplits.length) {
+          if (existing.review_status === 'APPROVED') return json({ error: 'This transaction is already approved.' }, 409);
+          if (existing.type !== 'EXPENSE') return json({ error: 'Only expenses can be split with friends.' }, 400);
+          if (await env.DB.prepare('SELECT id FROM transaction_splits WHERE transaction_id = ? LIMIT 1').bind(id).first()) {
+            return json({ error: 'This expense is already split.' }, 409);
+          }
+          const validated = await normalizeSplits(env, userId, rawReviewSplits, Number(existing.amount));
+          if ('error' in validated) return validated.error;
+          splitStatements.push(
+            env.DB.prepare(`UPDATE transactions SET type = 'FRIEND_EXPENSE', updated_at = ? WHERE id = ? AND user_id = ? AND type = 'EXPENSE'`)
+              .bind(new Date().toISOString(), id, userId),
+            ...splitInsertStatements(env, id, validated.splits),
+          );
+        }
 
         if (hasCategoryUpdate) {
           const categoryId = body.categoryId ? String(body.categoryId) : '';
@@ -626,21 +654,21 @@ export default {
           // Approving with a different category is also a correction: learn a rule from it. Approving the
           // category that is already there (e.g. one pre-filled by a rule) only approves.
           const changed = existing.category_id !== categoryId || (existing.subcategory_id || null) !== validated.subcategoryId;
-          await env.DB.prepare(`
+          await env.DB.batch([env.DB.prepare(`
             UPDATE transactions
             SET review_status = 'APPROVED', category_id = ?, subcategory_id = ?,
               category_source = CASE WHEN ? THEN 'user' ELSE category_source END, updated_at = ?
             WHERE id = ? AND user_id = ?
-          `).bind(categoryId, validated.subcategoryId, changed ? 1 : 0, new Date().toISOString(), id, userId).run();
+          `).bind(categoryId, validated.subcategoryId, changed ? 1 : 0, new Date().toISOString(), id, userId), ...splitStatements]);
           const rule = changed ? await learnFromCategoryChange(env.DB, userId, existing, categoryId, validated.subcategoryId) : null;
           return json({ ok: true, id, reviewStatus: 'APPROVED', categoryId, subcategoryId: validated.subcategoryId, rule });
         }
 
         if (existing.review_status !== 'APPROVED') {
-          await env.DB.prepare(`
+          await env.DB.batch([env.DB.prepare(`
             UPDATE transactions SET review_status = 'APPROVED', updated_at = ?
             WHERE id = ? AND user_id = ?
-          `).bind(new Date().toISOString(), id, userId).run();
+          `).bind(new Date().toISOString(), id, userId), ...splitStatements]);
         }
         return json({ ok: true, id, reviewStatus: 'APPROVED', categoryId: existing.category_id || null, subcategoryId: existing.subcategory_id || null });
       }
