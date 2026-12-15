@@ -146,9 +146,19 @@ function inferType(text: string) {
   return null;
 }
 
-function isBankSender(sender: string) {
-  const lower = sender.toLowerCase();
-  return /hdfc|axisbank|axis bank|canara|icici|sbi|state bank|kotak|idfc|indusind|yesbank|yes bank|bankofbaroda|bank of baroda|pnb|punjab national|unionbank|union bank|federalbank|federal bank|rblbank|rbl bank|aubank|au bank|americanexpress|american express|amex|dinersclub|diners club|citibank|citi bank|hsbc|standardchartered|standard chartered|sc\.com|dbs|bobfinancial|bob financial/.test(lower);
+// Only bank and card-issuer email is imported. The check uses the sender's email domain (not the display name,
+// which anyone can set): Indian bank domains, card issuers, and any *.bank.in domain (reserved for banks by RBI).
+const BANK_DOMAIN = /(^|\.)(hdfcbank|axisbank|axis\.bank|canarabank|icicibank|sbi|onlinesbi|kotak|kotakbank|idfcfirstbank|idfcbank|indusind|yesbank|bankofbaroda|bobfinancial|pnb|pnbindia|unionbankofindia|unionbank|federalbank|rblbank|aubank|americanexpress|aexp|dinersclub|citi|citibank|hsbc|dbs|bankofmaharashtra|mahabank|sbmbank|idbibank|indianbank|centralbankofindia|iob|ucobank|bandhanbank|equitasbank|ujjivansfb|dcbbank|kvb|karnatakabank|southindianbank|jkbank|csb|tmb)\.|\.bank\.in$|(^|\.)sc\.com$/;
+
+export function senderDomain(sender: string) {
+  const address = (sender.match(/<([^>]+)>/)?.[1] || sender).trim().toLowerCase();
+  const at = address.lastIndexOf('@');
+  return at >= 0 ? address.slice(at + 1).replace(/[^a-z0-9.-]/g, '') : '';
+}
+
+export function isBankSender(sender: string) {
+  const domain = senderDomain(sender);
+  return Boolean(domain) && BANK_DOMAIN.test(domain);
 }
 
 function isBankTransactionContent(text: string) {
@@ -249,7 +259,7 @@ async function listCandidateMessageIds(token: string) {
   // Only ask Gmail for messages that look like bank/card transaction alerts.
   // Two brace groups next to each other are ANDed: sender must look financial
   // and content must contain transaction language.
-  const bankSenders = '{from:hdfc from:axisbank from:canara from:icici from:sbi from:kotak from:idfc from:indusind from:yesbank from:bankofbaroda from:pnb from:unionbank from:federalbank from:rblbank from:aubank from:americanexpress from:amex from:dinersclub from:citibank from:hsbc from:standardchartered from:dbs}';
+  const bankSenders = '{from:hdfcbank from:axisbank from:axis.bank.in from:canarabank from:icicibank from:sbi from:kotak from:idfc from:indusind from:yesbank from:bankofbaroda from:pnb from:unionbank from:federalbank from:rblbank from:aubank from:americanexpress from:dinersclub from:citi from:hsbc from:sc.com from:dbs from:bankofmaharashtra from:sbmbank from:bank.in}';
   const transactionTerms = '{debited credited debit credit spent withdrawn withdrawal purchase UPI IMPS NEFT RTGS POS "card transaction" "card txn" refund reversal cashback UTR RRN}';
   const query = `newer_than:365d ${bankSenders} ${transactionTerms}`;
   const ids: string[] = [];
