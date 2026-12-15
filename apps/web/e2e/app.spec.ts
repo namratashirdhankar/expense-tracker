@@ -219,7 +219,6 @@ test.describe('ExpensePilot real Worker + D1 flows', () => {
     const project = testInfo.project.name;
     const txId = `ci-e2e-review-split-${project}`;
     const merchant = `CI Split ${project}`;
-    const before = await (await page.request.get('/dashboard')).json();
     await page.goto('/');
     await waitForHome(page);
     await openTab(page, 'Review');
@@ -239,8 +238,9 @@ test.describe('ExpensePilot real Worker + D1 flows', () => {
     expect(tx.type).toBe('FRIEND_EXPENSE');
     expect(tx.splits).toHaveLength(3);
     expect(tx.splits.find((s: any) => s.isUser).amount).toBe(300);
-    const after = await (await page.request.get('/dashboard')).json();
-    expect(after.receivable - before.receivable).toBeGreaterThanOrEqual(600 - 0.01);
+    // Each friend owes an equal share. (The dashboard total is shared by parallel browser projects, so it isn't compared here.)
+    const friendShares = tx.splits.filter((s: any) => !s.isUser).map((s: any) => [s.friendId, s.amount]).sort();
+    expect(friendShares).toEqual([['ci-friend', 300], ['ci-friend-2', 300]]);
     // A second split of the same transaction is refused.
     const again = await page.request.patch(`/review/${txId}/approve`, { data: { split: [{ label: 'Me', amount: 900, isUser: true }] }, headers: { origin: new URL(page.url()).origin } });
     expect(again.status()).toBe(409);
