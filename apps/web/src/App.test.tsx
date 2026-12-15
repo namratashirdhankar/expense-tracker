@@ -128,8 +128,11 @@ describe('undo "apply to others"',()=>{
 
   it('shows an Undo toast and restores the other transactions',async()=>{withUndoRoutes();const toast=await applyToOthers();expect(toast).toHaveTextContent('Updated 2 other Swiggy transactions.');fireEvent.click(within(toast).getByRole('button',{name:'Undo'}));await waitFor(()=>expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/merchant-rules/applications/app1/undo'),expect.objectContaining({method:'POST'})));expect(await screen.findByText('Undone. Restored 1 transaction. 1 transaction changed since then was left as it is.')).toBeInTheDocument();expect(screen.queryByRole('status',{name:'Rule applied'})).not.toBeInTheDocument();});
 
-  it('hides the Undo toast after 10 seconds',async()=>{withUndoRoutes();vi.useFakeTimers({shouldAdvanceTime:true});await applyToOthers();act(()=>{vi.advanceTimersByTime(9_000);});expect(screen.getByRole('status',{name:'Rule applied'})).toBeInTheDocument();// Generous margin: on a slow CI runner the toast's timer may restart once when the data reload re-renders it.
-    act(()=>{vi.advanceTimersByTime(11_000);});await waitFor(()=>expect(screen.queryByRole('status',{name:'Rule applied'})).not.toBeInTheDocument());expect(fetch).not.toHaveBeenCalledWith(expect.stringContaining('/undo'),expect.anything());});
+  it('hides the Undo toast after 10 seconds',async()=>{withUndoRoutes();vi.useFakeTimers({shouldAdvanceTime:true});await applyToOthers();
+    // Async timer advances also flush the React updates the timeout triggers, so this does not depend on runner speed.
+    await act(async()=>{await vi.advanceTimersByTimeAsync(9_000);});expect(screen.getByRole('status',{name:'Rule applied'})).toBeInTheDocument();
+    await act(async()=>{await vi.advanceTimersByTimeAsync(1_500);});expect(screen.queryByRole('status',{name:'Rule applied'})).not.toBeInTheDocument();
+    expect(fetch).not.toHaveBeenCalledWith(expect.stringContaining('/undo'),expect.anything());});
 });
 
 describe('user features: settlements, budgets, account, validation',()=>{
