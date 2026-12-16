@@ -113,7 +113,7 @@ test.describe('ExpensePilot real Worker + D1 flows', () => {
     await toast.getByRole('button', { name: 'Undo' }).click();
     expect(await (await undone).json()).toMatchObject({ ok: true, restored: 2, skipped: 0 });
     await expect(toast).toHaveCount(0);
-    await expect(page.getByRole('status')).toContainText('Undone. Restored 2 transactions.');
+    await expect(page.locator('.app-status')).toContainText('Undone. Restored 2 transactions.');
     const restored = await (await page.request.get('/transactions')).json();
     for (const [id, status] of [[`ci-rule-b-${project}`, 'PENDING'], [`ci-rule-c-${project}`, 'APPROVED']]) {
       const tx = restored.find((t: any) => t.id === id);
@@ -409,7 +409,7 @@ test.describe('ExpensePilot real Worker + D1 flows', () => {
     await page.goto('/');
     await waitForHome(page);
     await page.getByRole('button', { name: /Sync bank transactions/i }).click();
-    await expect(page.getByRole('status')).toContainText(/Gmail is not connected|Google/i);
+    await expect(page.locator('.app-status')).toContainText(/Gmail is not connected|Google/i);
     await waitForHome(page);
   });
 
