@@ -8,6 +8,12 @@
     "binding": "ASSETS",
     "run_worker_first": true
   },
+  // AI chat uses any OpenAI-compatible API. openrouter/free routes to an available free model; the key is the
+  // OPENAI_API_KEY secret, pushed from the OPENROUTER_API_KEY GitHub secret on deploy. No key = basic mode.
+  "vars": {
+    "OPENAI_BASE_URL": "https://openrouter.ai/api/v1",
+    "OPENAI_MODEL": "openrouter/free"
+  },
   "triggers": {
     // Daily retention cleanup for agent_drafts / agent_audit (scheduled handler in app-main.ts).
     "crons": ["17 3 * * *"]

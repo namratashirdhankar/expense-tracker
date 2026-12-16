@@ -355,3 +355,11 @@ jobs:
 
       - name: Deploy Worker and static assets
         run: npm --workspace apps/worker run deploy
+
+      # Optional: connects AI chat. Piped through stdin so the key never appears in logs or arguments.
+      - name: Set AI chat key
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: |
+          if [ -z "$OPENROUTER_API_KEY" ]; then echo "No OPENROUTER_API_KEY secret; AI chat stays in basic mode."; exit 0; fi
+          printf '%s' "$OPENROUTER_API_KEY" | npx wrangler secret put OPENAI_API_KEY --config wrangler.jsonc

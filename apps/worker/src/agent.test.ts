@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { agentRequest, basicIntent } from './agent';
+import { agentRequest, basicIntent, chatCompletionsUrl, parseModelJson } from './agent';
 
 const url = 'https://example.com';
 function request(path: string, body: unknown, origin = url) {
@@ -120,5 +120,26 @@ describe('expense agent', () => {
     const res = await agentRequest(request('/agent/confirm', { draftId: 'draft' }), { DB: db }, 'user');
     expect(res.status).toBe(400);
     expect(db.batch).not.toHaveBeenCalled();
+  });
+});
+
+describe('OpenAI-compatible providers', () => {
+  it('sends chat requests to the configured base URL with the configured model', async () => {
+    const { db } = database();
+    const fetchMock = vi.fn(async (_url: string, _init: any) => new Response(JSON.stringify({ choices: [{ message: { content: '{"intent":"expense","amount":80,"description":"Tea","categoryId":"cat"}' } }] }), { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const res = await agentRequest(request('/agent/chat', { message: 'tea 80' }), { DB: db, OPENAI_API_KEY: 'or-key', OPENAI_MODEL: 'some/model:free', OPENAI_BASE_URL: 'https://openrouter.ai/api/v1/' } as any, 'user');
+    expect((await res.json() as any).draft.amount).toBe(80);
+    expect(fetchMock.mock.calls[0][0]).toBe('https://openrouter.ai/api/v1/chat/completions');
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body).model).toBe('some/model:free');
+  });
+  it('defaults to OpenAI', () => {
+    expect(chatCompletionsUrl()).toBe('https://api.openai.com/v1/chat/completions');
+  });
+  it('reads JSON wrapped in code fences or prose, and rejects non-objects', () => {
+    expect(parseModelJson('```json\n{"intent":"summary"}\n```')).toEqual({ intent: 'summary' });
+    expect(parseModelJson('Sure! {"intent":"question","question":"When?"} Hope that helps')).toEqual({ intent: 'question', question: 'When?' });
+    expect(parseModelJson('[1,2]')).toEqual({});
+    expect(parseModelJson(null)).toEqual({});
   });
 });

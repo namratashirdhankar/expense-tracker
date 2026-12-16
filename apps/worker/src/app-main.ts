@@ -18,6 +18,7 @@ interface Env {
   TOKEN_ENCRYPTION_KEY: string;
   OPENAI_API_KEY?: string;
   OPENAI_MODEL?: string;
+  OPENAI_BASE_URL?: string;
   AGENT_PLATFORM_URL?: string;
   AGENT_SHARED_SECRET?: string;
 }
