@@ -349,12 +349,36 @@ async function syncGmail(env: Env, user: AuthUser, accessToken?: string) {
   return { imported, skipped, checked: (list.messages || []).length };
 }
 
+export function privacyPage() {
+  return new Response(`<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Privacy policy · ExpensePilot</title>
+<style>body{margin:0;font-family:Inter,ui-sans-serif,system-ui;background:#f8f1e5;color:#173b2f;line-height:1.6;padding:24px}main{max-width:720px;margin:0 auto;background:#fffaf1;border:1px solid #eadfce;border-radius:24px;padding:32px}h1{font-family:Georgia,serif}h2{font-size:18px;margin-top:28px}a{color:#173b2f}</style>
+</head><body><main>
+<h1>ExpensePilot privacy policy</h1>
+<p>Last updated: 16 December 2026</p>
+<p>ExpensePilot is a personal expense tracker. This policy explains what data it uses and why.</p>
+<h2>What we access</h2>
+<p>When you sign in with Google, ExpensePilot receives your name, email address and profile picture. If you allow Gmail access, it reads (read-only) transaction-alert emails sent by banks and card issuers to find the amount, merchant and date of each transaction.</p>
+<h2>What we store</h2>
+<p>We store your profile, the transactions, categories, accounts and notes you create, and the transactions found in bank alert emails. For bank emails we keep the sender and subject so the same email is not imported twice. For any other email we keep only Gmail's message ID, never its content, sender or subject.</p>
+<h2>What we never do</h2>
+<p>ExpensePilot cannot send, change or delete your email. We do not sell your data, use it for advertising, or share it with anyone. Google user data is used only to provide the features you see in the app, in line with the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including its Limited Use requirements.</p>
+<h2>Where data lives</h2>
+<p>Data is stored in a Cloudflare D1 database and Google tokens are kept on the server, never in your browser. All traffic uses HTTPS.</p>
+<h2>Your choices</h2>
+<p>You can remove transactions and categories in the app at any time. You can revoke Gmail access at <a href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</a>. To delete your account and all its data, email the address shown on the Google sign-in screen for this app.</p>
+<p><a href="/">Back to ExpensePilot</a></p>
+</main></body></html>`, {
+    headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'public, max-age=3600' },
+  });
+}
+
 function loginPage() {
   return new Response(`<!doctype html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ExpensePilot</title>
 <style>
 *{box-sizing:border-box}body{margin:0;font-family:Inter,ui-sans-serif,system-ui;background:#f8f1e5;color:#173b2f;min-height:100vh;display:grid;place-items:center;padding:24px}.card{width:min(430px,100%);background:#fffaf1;border:1px solid #eadfce;border-radius:32px;padding:42px 32px;box-shadow:0 20px 60px rgba(43,59,47,.12);text-align:center}.logo{font-size:31px;font-weight:800;margin-bottom:8px}.logo span{color:#eb6f62}.leaf{font-size:52px;margin:12px 0}.card h1{font-family:Georgia,serif;font-size:36px;line-height:1.05;margin:12px 0}.card p{color:#65746d;line-height:1.6;margin:0 auto 28px;max-width:320px}.google{display:flex;align-items:center;justify-content:center;gap:12px;width:100%;padding:15px 18px;border-radius:16px;border:1px solid #d9d9d9;background:white;font-weight:700;font-size:16px;color:#24352f;text-decoration:none}.google:hover{background:#fafafa}.g{font:700 21px Arial;color:#4285f4}.note{font-size:12px;color:#87918c;margin-top:18px}
-</style></head><body><main class="card"><div class="logo">Expense<span>Pilot</span></div><div class="leaf">🌿</div><h1>Your money,<br>automatically organized.</h1><p>Sign in with Google once. ExpensePilot securely reads transaction-alert emails and puts them in your review inbox.</p><a class="google" href="/auth/google"><span class="g">G</span> Continue with Google</a><div class="note">Read-only Gmail access · We cannot send or delete email</div></main></body></html>`, {
+</style></head><body><main class="card"><div class="logo">Expense<span>Pilot</span></div><div class="leaf">🌿</div><h1>Your money,<br>automatically organized.</h1><p>Sign in with Google once. ExpensePilot securely reads transaction-alert emails and puts them in your review inbox.</p><a class="google" href="/auth/google"><span class="g">G</span> Continue with Google</a><div class="note">Read-only Gmail access · We cannot send or delete email · <a href="/privacy">Privacy policy</a></div></main></body></html>`, {
     headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' },
   });
 }
@@ -566,6 +590,7 @@ export default {
       const url = new URL(request.url);
       if (url.pathname === '/health') return json({ ok: true, runtime: 'cloudflare-worker', database: 'd1', auth: 'google' });
       if (url.pathname.startsWith('/auth/')) return await handleAuth(request, env);
+      if (url.pathname === '/privacy' && request.method === 'GET') return privacyPage();
 
       const user = await currentUser(request, env);
       const apiPath = url.pathname === '/bootstrap' || url.pathname === '/dashboard' || url.pathname === '/review' || url.pathname === '/transactions' || url.pathname === '/categories' || url.pathname === '/friends' || url.pathname === '/gmail/sync' || url.pathname.startsWith('/review/');
