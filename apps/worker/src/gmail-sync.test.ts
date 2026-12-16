@@ -16,7 +16,8 @@ function fakeGmail(mails: Mail[]) {
     if (url.pathname.endsWith('/messages')) return Response.json({ messages: mails.map(m => ({ id: m.id })) });
     const id = url.pathname.split('/').pop()!;
     fetched.push(id);
-    const mail = mails.find(m => m.id === id)!;
+    const mail = mails.find(m => m.id === id);
+    if (!mail) return Response.json({ error: { message: 'Not found' } }, { status: 404 });
     return Response.json({
       id, snippet: '', internalDate: String(Date.parse('2026-12-01T10:00:00Z') + Number(id.replace(/\D/g, '')) * 60_000),
       payload: { mimeType: 'text/plain', headers: [{ name: 'From', value: mail.from }, { name: 'Subject', value: mail.subject }], body: { data: b64(mail.body) } },
@@ -100,6 +101,75 @@ describe('bank senders only', () => {
     // The ignored email is skipped by the next sync instead of being imported again.
     fakeGmail([{ id: 'g2', from: 'Medium <noreply@medium.com>', subject: 'Digest', body: 'Rs.5 debited UPI' }]);
     const result = await syncGmailV2({ DB: d1(sqlite) } as any, user, 'token');
-    expect(result).toMatchObject({ imported: 0, checked: 0, ignoredNonBank: 1 });
+    expect(result).toMatchObject({ imported: 0, ignoredNonBank: 1 });
+    expect(fetched).not.toContain('g2');
+  });
+});
+
+describe('re-reading Review items from the older parser', () => {
+  it('removes offers, renames unedited items, and leaves approved or edited ones alone', async () => {
+    sqlite.exec(`
+      INSERT INTO accounts (id,user_id,name,type,active) VALUES ('a-hdfc','u1','HDFC alerts','email_import',1);
+      INSERT INTO transactions (id,user_id,amount,currency,type,review_status,description,merchant,merchant_raw,occurred_at,account_id,created_at,updated_at) VALUES
+        ('t-emi','u1',51490,'INR','EXPENSE','PENDING','SmartEMI','SmartEMI today','SmartEMI today','2026-12-16T00:00:00Z','a-hdfc','2026-12-16','2026-12-16'),
+        ('t-junk','u1',1099,'INR','EXPENSE','PENDING','Rs. 1099','Rs. 1099','Rs. 1099','2026-12-15T00:00:00Z','a-hdfc','2026-12-15','2026-12-15'),
+        ('t-edited','u1',300,'INR','EXPENSE','PENDING','Rs. 300','Chai with team','Rs. 300','2026-12-14T00:00:00Z','a-hdfc','2026-12-14','2026-12-14'),
+        ('t-approved','u1',777,'INR','EXPENSE','APPROVED','Offer','SmartEMI','SmartEMI','2026-12-13T00:00:00Z','a-hdfc','2026-12-13','2026-12-13');
+      INSERT INTO imported_messages (id,user_id,provider,provider_message_id,sender,subject,confidence,transaction_id) VALUES
+        ('m-emi','u1','gmail','g-emi','HDFC Bank <alerts@hdfcbank.bank.in>','SmartEMI today','medium','t-emi'),
+        ('m-junk','u1','gmail','g-junk','HDFC Bank <alerts@hdfcbank.bank.in>','Rs. 1099','medium','t-junk'),
+        ('m-edited','u1','gmail','g-edited','HDFC Bank <alerts@hdfcbank.bank.in>','Rs. 300','medium','t-edited'),
+        ('m-approved','u1','gmail','g-approved','HDFC Bank <alerts@hdfcbank.bank.in>','SmartEMI','high','t-approved');
+    `);
+    const hdfc = 'HDFC Bank <alerts@hdfcbank.bank.in>';
+    const mails: Mail[] = [
+      { id: 'g-emi', from: hdfc, subject: 'SmartEMI today', body: 'Your purchase of Rs. 51,490 at CROMA is eligible for SmartEMI. Convert now.' },
+      { id: 'g-junk', from: hdfc, subject: 'Rs. 1099', body: 'Thank you for using your HDFC Bank Credit Card ending 1234 for Rs 1099.00 at AMAZON PAY INDIA on 15-12-2026.' },
+      { id: 'g-edited', from: hdfc, subject: 'Rs. 300', body: 'Rs.300.00 has been debited from account **1234 to VPA chai@ybl CHAI POINT on 14-12-26.' },
+      { id: 'g-approved', from: hdfc, subject: 'SmartEMI', body: 'Convert to SmartEMI.' },
+    ];
+    fakeGmail(mails);
+    const env = { DB: d1(sqlite) } as any;
+    const first = await syncGmailV2(env, user, 'token');
+    expect(first).toMatchObject({ imported: 0, removedNonTransactions: 1, repaired: 1, more: false });
+
+    const rows = Object.fromEntries((sqlite.prepare('SELECT id, merchant, review_status FROM transactions').all() as any[]).map(r => [r.id, r]));
+    expect(rows['t-emi']).toBeUndefined();
+    expect(rows['t-junk'].merchant).toMatch(/amazon/i);
+    expect(rows['t-edited'].merchant).toBe('Chai with team');
+    expect(rows['t-approved'].merchant).toBe('SmartEMI');
+    expect(sqlite.prepare("SELECT confidence, transaction_id, sender FROM imported_messages WHERE id = 'm-emi'").get()).toEqual({ confidence: 'ignored', transaction_id: null, sender: null });
+    expect(fetched).not.toContain('g-approved');
+
+    // Each email is re-read once; the removed offer is not imported again.
+    fakeGmail(mails);
+    const second = await syncGmailV2(env, user, 'token');
+    expect(second).toMatchObject({ imported: 0, removedNonTransactions: 0, repaired: 0 });
+    expect(fetched).toEqual([]);
+  });
+
+  it('spreads re-reading over several syncs within the fetch budget', async () => {
+    const hdfc = 'HDFC Bank <alerts@hdfcbank.bank.in>';
+    const mails: Mail[] = [];
+    for (let i = 0; i < 30; i++) {
+      sqlite.prepare(`INSERT INTO transactions (id,user_id,amount,currency,type,review_status,description,merchant,merchant_raw,occurred_at,created_at,updated_at)
+        VALUES (?, 'u1', 10, 'INR', 'EXPENSE', 'PENDING', 'Rs. 10', 'Rs. 10', 'Rs. 10', ?, '2026-12-01', '2026-12-01')`).run(`t${i}`, `2026-12-01T00:${String(i).padStart(2, '0')}:00Z`);
+      sqlite.prepare(`INSERT INTO imported_messages (id,user_id,provider,provider_message_id,sender,subject,confidence,transaction_id) VALUES (?, 'u1', 'gmail', ?, ?, 'Rs. 10', 'medium', ?)`).run(`m${i}`, `r${i}`, hdfc, `t${i}`);
+      mails.push({ id: `r${i}`, from: hdfc, subject: 'Rs. 10', body: `Rs.10.00 has been debited from account **1234 to VPA shop${i}@ybl SHOP NUMBER ${i} on 01-12-26.` });
+    }
+    // Gmail search returns none of them as new candidates; only the re-read pass fetches.
+    fakeGmail([]);
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith('/messages')) return Response.json({ messages: [] });
+      const mail = mails.find(m => m.id === url.pathname.split('/').pop())!;
+      return Response.json({ id: mail.id, snippet: '', payload: { mimeType: 'text/plain', headers: [{ name: 'From', value: mail.from }, { name: 'Subject', value: mail.subject }], body: { data: b64(mail.body) } } });
+    }));
+    const env = { DB: d1(sqlite) } as any;
+    const first = await syncGmailV2(env, user, 'token');
+    expect(first).toMatchObject({ repaired: 25, more: true });
+    const second = await syncGmailV2(env, user, 'token');
+    expect(second).toMatchObject({ repaired: 5, more: false });
+    expect((sqlite.prepare("SELECT COUNT(*) AS n FROM transactions WHERE merchant LIKE 'Shop%'").get() as any).n).toBe(30);
   });
 });

@@ -51,7 +51,7 @@ const STATUS_TOAST_MS = 12_000;
 type MerchantRule = { id:string; merchantKey:string; merchantName:string; category:{id:string;name:string;icon?:string}; subcategory?:{id:string;name:string}|null; updatedAt?:string };
 type AppTab = 'home'|'transactions'|'review'|'add'|'friends'|'categories'|'chat'|'account'|'insights'|'import';
 type SettledToast = { friendId:string; friendName:string; settlement:Settlement; message:string };
-type SyncResult = { more?:boolean; imported?:number; duplicates?:number; alreadyImported?:number; unparsed?:number; ignoredNonBank?:number; checked?:number; candidateMessages?:number; error?:string };
+type SyncResult = { more?:boolean; repaired?:number; removedNonTransactions?:number; imported?:number; duplicates?:number; alreadyImported?:number; unparsed?:number; ignoredNonBank?:number; checked?:number; candidateMessages?:number; error?:string };
 
 const emptyDashboard: Dashboard = { income:0, expenses:0, investments:0, saved:0, receivable:0, payable:0, pending:0, budget:null, monthExpenses:0, budgetUsedPercent:0 };
 
@@ -163,6 +163,8 @@ function App() {
       setStatus((imported > 0
         ? `${imported} new transaction${imported === 1 ? '' : 's'} added to Review.${duplicates ? ` ${duplicates} duplicate${duplicates === 1 ? '' : 's'} skipped.` : ''}`
         : `Sync complete. No new bank transactions.${ignored ? ` ${ignored} non-bank email${ignored === 1 ? '' : 's'} ignored.` : ''}`)
+        + (result.removedNonTransactions ? ` Removed ${result.removedNonTransactions} offer${result.removedNonTransactions === 1 ? '' : 's'} or non-transaction email${result.removedNonTransactions === 1 ? '' : 's'} from Review.` : '')
+        + (result.repaired ? ` Improved ${result.repaired} merchant name${result.repaired === 1 ? '' : 's'}.` : '')
         + (result.more ? ' More emails left to check — tap Sync again.' : ''));
       await loadAll(false);
     } catch (cause) {

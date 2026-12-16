@@ -163,30 +163,74 @@ export function isBankSender(sender: string) {
   return Boolean(domain) && BANK_DOMAIN.test(domain);
 }
 
-function isBankTransactionContent(text: string) {
+// How sure the wording is that money actually moved. Banks send offers from the same address as real alerts, and
+// offers borrow alert words ("get it credited to your account", "every ₹100 spent"), so stronger wording wins.
+// Definite: "has been debited", "is credited", "Thank you for using your card for Rs 1099 at", "A/c XX12 debited".
+const DEFINITE_TRANSACTION = /\b(?:has|have)\s+been\s+(?:debited|credited|spent|withdrawn|charged|deducted|transferred|received|paid)\b|\b(?:is|was|were|got)\s+(?:debited|credited|withdrawn|charged|deducted)\b|\byou\s+(?:have\s+)?(?:done|made)\s+(?:a|an)\s+(?:upi|card|net\s*banking|imps|neft|rtgs)\b|\bthank\s+you\s+for\s+using\s+your\b[^.]{0,80}?\b(?:for|of)\s+(?:₹|inr|rs\.?)\s*\d|\ba\/c\s+(?:no\.?\s*)?[x*\d]+\s+(?:is\s+|has\s+been\s+)?(?:debited|credited)\b|\b(?:used|utili[sz]ed)\s+for\s+(?:a|an|the)?\s*(?:transaction|purchase|payment)\b/i;
+// Likely: an amount followed by a past-tense movement ("INR 500.00 debited A/c no. XX1234"), or "Transaction Amount: INR 899".
+const LIKELY_TRANSACTION = /(?:₹|\binr|\brs\.?)\s*[\d,]+(?:\.\d+)?\s+(?:has\s+been\s+|is\s+|was\s+)?(?:debited|credited|withdrawn)\b|\b(?:transaction|txn)\s+amount\s*[:=-]\s*(?:₹|inr|rs\.?)\s*\d/i;
+// Possible: also appears in adverts, so it only counts when nothing looks promotional.
+const POSSIBLE_TRANSACTION = /\bspent\s+(?:on|at|using|via|from)\b|\bwithdrawn\s+(?:from|at)\b|\bpaid\s+(?:to|at|from|via|using)\b|\bdebited\s+(?:from|to|for|with|by|via|at|towards)\b|\bcredited\s+(?:to|in|into|from|with|by)\b|\b(?:payment|transfer)\s+(?:of\s+)?(?:₹|inr|rs\.?)\s*[\d,]+(?:\.\d+)?\s+(?:to|from|towards)\b/i;
+// Never transactions, whatever else the email says.
+const NEVER_TRANSACTION = /\bOTP\b|one[\s-]time\s+password|verification\s+code/i;
+// Subjects of offers, statements and reminders.
+const PROMO_SUBJECT = /smart\s*-?\s*emi|\bemi\b.*\b(?:offer|convert|conversion)\b|\bconvert\b|pre-?approved|\boffers?\b|\bexclusive\b|\beligible\b|\bupgrade\b|\blimit\s+(?:increase|enhancement)|\bloan\b|insurance|\bstatement\b|amount\s+due|payment\s+due|\bdue\s+date\b|\breminder\b|\bnewsletter\b|\binvit|\bwebinar\b|reward\s+points|\bcoupon\b|\bdiscount\b|\bsale\b|\bcashback\s+offer|\bkyc\b/i;
+// The same signals inside the body.
+const PROMO_BODY = /smart\s*-?\s*emi|convert\s+(?:it|this|your|the)?\s*(?:\w+\s+){0,3}(?:in)?to\s+(?:an?\s+)?emi|pre-?approved|\bapply\s+now\b|\b(?:is|are)\s+eligible\b|\bavail\s+(?:this|the|an?)\b|limit\s+(?:increase|enhancement)|\boffer\b|statement\s+(?:is\s+)?(?:ready|generated)|total\s+amount\s+due|minimum\s+amount\s+due|payment\s+due|reward\s+points|\bcoupon\b|\bnewsletter\b|\bevery\s+(?:₹|inr|rs\.?)\s*\d/i;
+
+export function isBankTransactionContent(text: string, subject = '') {
+  const all = `${subject}\n${text}`;
+  if (NEVER_TRANSACTION.test(all)) return false;
   const lower = text.toLowerCase();
+  if (!/₹|\binr\b|\brs\.?\s*\d|amount|a\/c|account|card|upi|vpa|utr|rrn/.test(lower)) return false;
+  if (DEFINITE_TRANSACTION.test(all)) return true;
+  if (subject && PROMO_SUBJECT.test(subject)) return false;
+  if (LIKELY_TRANSACTION.test(all)) return true;
+  if (PROMO_BODY.test(all)) return false;
+  if (POSSIBLE_TRANSACTION.test(all)) return true;
   const hasTransactionAction = /debited|credited|debit of|credit of|spent|withdrawn|withdrawal|cash withdrawal|purchase|pos|upi|imps|neft|rtgs|fund transfer|bank transfer|card txn|card transaction|transaction id|txn id|utr|rrn|refund|reversal|cashback|salary credited|payment of|paid using/.test(lower);
-  const hasMoneySignal = /₹|\binr\b|\brs\.?\s*\d|amount|a\/c|account|card|upi|vpa|utr|rrn/.test(lower);
-  const promotionalOnly = /offer|sale|discount|coupon|newsletter|statement ready|reward points|pre-approved|loan offer|insurance offer/.test(lower) && !hasTransactionAction;
-  return hasTransactionAction && hasMoneySignal && !promotionalOnly;
+  const promotionalOnly = /offer|sale|discount|coupon|newsletter|statement ready|reward points|pre-approved|loan offer|insurance offer/.test(lower);
+  return hasTransactionAction && !promotionalOnly;
 }
 
-function inferMerchant(text: string, subject: string) {
+// Words that show a captured phrase is the customer's own account, card or bank rather than the merchant.
+const NOT_A_MERCHANT = /^(?:your|you|the|a|an|my|our|this|that|it|xx|ending|rs|inr|a\/c|ac|acct|account|card|bank|debit|credit|mobile|net|internet|beneficiary|customer|cust|vpa|upi|atm|linked)\b|\b(?:a\/c|account|acct|card\s+(?:no|number|ending)|ending\s+(?:with|in)|xx\d|\*\*\d|bank\s+(?:card|account|a\/c)|customer\s+care|net\s*banking|mobile\s+banking)\b/i;
+const MERCHANT_END = String.raw`(?=\s+(?:on|using|via|ref|reference|for|with|from|avl|available|bal|balance|dated|date|time|card|info|txn|transaction|upi|thru|through|by|is|was|has|in|at)\b|\s*[.,;()|:]|\s{2,}|$)`;
+
+function merchantCandidate(value: string | undefined) {
+  const candidate = String(value || '').replace(/\s+/g, ' ').replace(/^[\s:.-]+|[\s:.-]+$/g, '').trim();
+  if (candidate.length < 2 || !/\p{L}{2}/u.test(candidate) || /^\d/.test(candidate) || NOT_A_MERCHANT.test(candidate)) return '';
+  return candidate;
+}
+
+/**
+ * The merchant or person a bank alert names, as written by the bank. Falls back to a plain label for the kind of
+ * transaction, never to the subject line (subjects like "Rs. 1099 debited" or "HDFC Bank Prepaid Card" are not names).
+ */
+export function inferMerchant(text: string, _subject = '', type: string | null = null) {
   const clean = text.replace(/\s+/g, ' ');
-  const patterns = [
-    /(?:merchant|at|to|towards)\s*[:.-]?\s*([A-Z][A-Za-z0-9&@ ._/-]{2,45}?)(?:\s+on|\s+using|\s+via|\s+ref|\.|,|$)/,
-    /(?:VPA|UPI ID)\s*[:.-]?\s*([A-Za-z0-9._@-]{3,60})/i,
-  ];
-  for (const pattern of patterns) {
-    const match = clean.match(pattern);
-    if (match) return match[1].trim();
+  // "to VPA swiggy@ybl SWIGGY on 16-12-26" / "from VPA ravi@okaxis RAVI KUMAR on": the bank's name for the payee.
+  const vpaNamed = clean.match(new RegExp(String.raw`\b(?:to|from|by)\s+VPA\s+([A-Za-z0-9._-]+@[A-Za-z][A-Za-z0-9.]*)\s+([A-Za-z][A-Za-z0-9&.' -]{1,45}?)` + MERCHANT_END, 'i'));
+  if (vpaNamed) return merchantCandidate(vpaNamed[2]) || vpaNamed[1];
+  const labelled = clean.match(new RegExp(String.raw`\b(?:merchant(?:\s+name)?|payee(?:\s+name)?|beneficiary(?:\s+name)?|remitter(?:\s+name)?|sender(?:\s+name)?)\s*[:=-]\s*([A-Za-z0-9][A-Za-z0-9&@.' /_-]{1,45}?)` + MERCHANT_END, 'i'));
+  const fromLabel = merchantCandidate(labelled?.[1]);
+  if (fromLabel) return fromLabel;
+  // Segmented narrations like UPI/P2M/412345678901/ZOMATO or UPI-ZOMATO LTD-zomato@hdfcbank; normalizeMerchant splits them.
+  const narration = clean.match(/\b(?:UPI|IMPS|NEFT|RTGS|POS|ACH|NACH)[\/-][A-Za-z0-9@&.'\/_-]{3,90}?[\/-][A-Za-z][A-Za-z0-9@&._-]*(?: [A-Z0-9&.]+\b)*/);
+  if (narration && normalizeMerchant(narration[0]).name) return narration[0].trim();
+  for (const match of clean.matchAll(new RegExp(String.raw`\b(?:at|to|towards|paid\s+to|sent\s+to|transferred\s+to|from|by)\s*[:.-]?\s*([A-Za-z0-9][A-Za-z0-9&@.' /_*-]{1,45}?)` + MERCHANT_END, 'gi'))) {
+    const candidate = merchantCandidate(match[1]);
+    if (candidate) return candidate;
   }
-  return subject
-    .replace(/transaction|payment|debit|credit|alert|notification|successful/gi, '')
-    .replace(/[-:|]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 50) || 'Bank transaction';
+  const vpa = clean.match(/\b(?:VPA|UPI\s*ID)\s*[:.-]?\s*([A-Za-z0-9._-]+@[A-Za-z][A-Za-z0-9.]*)/i);
+  if (vpa) return vpa[1];
+  const lower = clean.toLowerCase();
+  if (/\batm\b|cash\s+withdrawal/.test(lower)) return 'ATM withdrawal';
+  if (type === 'INCOME') return /salary/.test(lower) ? 'Salary' : /refund|reversal/.test(lower) ? 'Refund' : 'Money received';
+  if (/\bupi\b|\bvpa\b/.test(lower)) return 'UPI payment';
+  if (/\b(?:neft|imps|rtgs)\b|fund\s+transfer/.test(lower)) return 'Bank transfer';
+  if (/\bcard\b/.test(lower)) return 'Card payment';
+  return 'Bank transaction';
 }
 
 function transactionReference(text: string) {
@@ -316,6 +360,52 @@ async function markDuplicate(env: Env, userId: string, messageId: string, sender
   `).bind(crypto.randomUUID(), userId, messageId, sender, subject).run();
 }
 
+// Bump when classification or merchant extraction changes; pending items from older versions are re-read on sync.
+const PARSER_VERSION = 2;
+
+/**
+ * Re-reads one imported email. Offers and other non-transactions are removed from Review (the email is remembered as
+ * ignored so it is never imported again); otherwise a merchant name the user has not edited is replaced with the
+ * newer parser's. Only PENDING transactions are touched.
+ */
+async function reparseImportedMessage(env: Env, userId: string, token: string, row: Row): Promise<'removed' | 'renamed' | 'unchanged' | 'skipped'> {
+  const response = await fetch(`https://gmail.googleapis.com/gmail/v1/users/me/messages/${row.provider_message_id}?format=full`, { headers: { authorization: `Bearer ${token}` } });
+  const markDone = env.DB.prepare('UPDATE imported_messages SET parser_version = ? WHERE id = ? AND user_id = ?').bind(PARSER_VERSION, row.message_row_id, userId);
+  if (!response.ok) {
+    // A deleted email can't be re-read; keep the item as it is. Other failures are retried on the next sync.
+    if (response.status === 404) await markDone.run();
+    return 'skipped';
+  }
+  const message: any = await response.json();
+  const subject = header(message.payload, 'Subject');
+  const sender = header(message.payload, 'From');
+  const combined = `${subject}\n${message.snippet || ''}\n${gmailBody(message.payload)}`;
+  if (!isBankSender(sender) || !isBankTransactionContent(combined, subject)) {
+    const results = await env.DB.batch([
+      env.DB.prepare("DELETE FROM transactions WHERE id = ? AND user_id = ? AND review_status = 'PENDING'").bind(row.transaction_id, userId),
+      env.DB.prepare(`UPDATE imported_messages SET confidence = 'ignored', transaction_id = NULL, sender = NULL, subject = NULL, parser_version = ?
+        WHERE id = ? AND user_id = ? AND NOT EXISTS (SELECT 1 FROM transactions t WHERE t.id = ?)`).bind(PARSER_VERSION, row.message_row_id, userId, row.transaction_id),
+      env.DB.prepare(`UPDATE accounts SET active = 0 WHERE id = ? AND user_id = ? AND type = 'email_import'
+        AND NOT EXISTS (SELECT 1 FROM transactions t WHERE t.account_id = accounts.id OR t.transfer_account_id = accounts.id)`).bind(row.account_id ?? null, userId),
+    ]);
+    return results[0].meta?.changes ? 'removed' : 'unchanged';
+  }
+  const userEdited = row.merchant !== row.merchant_raw && row.merchant !== normalizeMerchant(row.merchant_raw).name;
+  const raw = inferMerchant(combined, subject, row.type);
+  const normalized = normalizeMerchant(raw);
+  const name = normalized.name || raw;
+  if (userEdited || !name || name === row.merchant) {
+    await markDone.run();
+    return 'unchanged';
+  }
+  await env.DB.batch([
+    env.DB.prepare("UPDATE transactions SET merchant = ?, merchant_raw = ?, merchant_key = ?, updated_at = ? WHERE id = ? AND user_id = ? AND review_status = 'PENDING'")
+      .bind(name, raw, normalized.key, new Date().toISOString(), row.transaction_id, userId),
+    markDone,
+  ]);
+  return 'renamed';
+}
+
 export async function syncGmailV2(env: Env, user: AuthUser, accessToken?: string) {
   const token = accessToken || await getFreshAccessToken(env, user.id);
   const messageIds = await listCandidateMessageIds(token);
@@ -376,7 +466,7 @@ export async function syncGmailV2(env: Env, user: AuthUser, accessToken?: string
 
     // Final guard: even if Gmail search matched loosely, never import merchant
     // receipts, newsletters or other non-bank email.
-    if (!isBankSender(sender) || !isBankTransactionContent(combined)) {
+    if (!isBankSender(sender) || !isBankTransactionContent(combined, subject)) {
       await markIgnored(env, user.id, messageId);
       ignoredNonBank++;
       continue;
@@ -391,7 +481,7 @@ export async function syncGmailV2(env: Env, user: AuthUser, accessToken?: string
       continue;
     }
 
-    const merchant = inferMerchant(combined, subject);
+    const merchant = inferMerchant(combined, subject, type);
     const occurredAt = message.internalDate
       ? new Date(Number(message.internalDate)).toISOString()
       : new Date().toISOString();
@@ -438,7 +528,7 @@ export async function syncGmailV2(env: Env, user: AuthUser, accessToken?: string
     const importedMessageWrite = existingMessage
       ? env.DB.prepare(`
           UPDATE imported_messages
-          SET sender = ?, subject = ?, confidence = ?, transaction_id = ?, dedupe_key = ?
+          SET sender = ?, subject = ?, confidence = ?, transaction_id = ?, dedupe_key = ?, parser_version = ${PARSER_VERSION}
           WHERE id = ?
         `).bind(
           sender, subject, confidence, txId, dedupeKey, existingMessage.id,
@@ -446,8 +536,8 @@ export async function syncGmailV2(env: Env, user: AuthUser, accessToken?: string
       : env.DB.prepare(`
           INSERT INTO imported_messages (
             id, user_id, provider, provider_message_id, sender, subject,
-            confidence, transaction_id, dedupe_key
-          ) VALUES (?, ?, 'gmail', ?, ?, ?, ?, ?, ?)
+            confidence, transaction_id, dedupe_key, parser_version
+          ) VALUES (?, ?, 'gmail', ?, ?, ?, ?, ?, ?, ${PARSER_VERSION})
         `).bind(
           crypto.randomUUID(), user.id, messageId, sender, subject,
           confidence, txId, dedupeKey,
@@ -471,10 +561,32 @@ export async function syncGmailV2(env: Env, user: AuthUser, accessToken?: string
     }
   }
 
+  // Re-read the emails behind Review items imported by an older parser, with whatever fetch budget is left.
+  let repaired = 0;
+  let removedNonTransactions = 0;
+  if (!more) {
+    const budget = MAX_MESSAGE_FETCHES - gmailFetches;
+    const stale = (await env.DB.prepare(`
+      SELECT im.id AS message_row_id, im.provider_message_id, t.id AS transaction_id, t.type, t.account_id, t.merchant, t.merchant_raw
+      FROM imported_messages im JOIN transactions t ON t.id = im.transaction_id AND t.user_id = im.user_id
+      WHERE im.user_id = ? AND im.provider = 'gmail' AND im.parser_version < ? AND t.review_status = 'PENDING'
+      ORDER BY t.occurred_at DESC LIMIT ?
+    `).bind(user.id, PARSER_VERSION, budget + 1).all<Row>()).results;
+    if (stale.length > budget) more = true;
+    for (const row of stale.slice(0, Math.max(0, budget))) {
+      gmailFetches++;
+      const outcome = await reparseImportedMessage(env, user.id, token, row);
+      if (outcome === 'removed') removedNonTransactions++;
+      if (outcome === 'renamed') repaired++;
+    }
+  }
+
   await env.DB.prepare('UPDATE user_auth SET last_sync_at = ? WHERE user_id = ?')
     .bind(new Date().toISOString(), user.id).run();
 
   return {
+    repaired,
+    removedNonTransactions,
     imported,
     duplicates,
     unparsed,
