@@ -349,6 +349,8 @@ async function syncGmail(env: Env, user: AuthUser, accessToken?: string) {
   return { imported, skipped, checked: (list.messages || []).length };
 }
 
+const PUBLIC_ASSETS = new Set(['/manifest.webmanifest', '/icon-192.png', '/icon-512.png', '/apple-touch-icon.png']);
+
 export function privacyPage() {
   return new Response(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Privacy policy · ExpensePilot</title>
@@ -375,7 +377,7 @@ export function privacyPage() {
 
 function loginPage() {
   return new Response(`<!doctype html>
-<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ExpensePilot</title>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ExpensePilot</title><link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="/apple-touch-icon.png"><meta name="theme-color" content="#0d5947">
 <style>
 *{box-sizing:border-box}body{margin:0;font-family:Inter,ui-sans-serif,system-ui;background:#f8f1e5;color:#173b2f;min-height:100vh;display:grid;place-items:center;padding:24px}.card{width:min(430px,100%);background:#fffaf1;border:1px solid #eadfce;border-radius:32px;padding:42px 32px;box-shadow:0 20px 60px rgba(43,59,47,.12);text-align:center}.logo{font-size:31px;font-weight:800;margin-bottom:8px}.logo span{color:#eb6f62}.leaf{font-size:52px;margin:12px 0}.card h1{font-family:Georgia,serif;font-size:36px;line-height:1.05;margin:12px 0}.card p{color:#65746d;line-height:1.6;margin:0 auto 28px;max-width:320px}.google{display:flex;align-items:center;justify-content:center;gap:12px;width:100%;padding:15px 18px;border-radius:16px;border:1px solid #d9d9d9;background:white;font-weight:700;font-size:16px;color:#24352f;text-decoration:none}.google:hover{background:#fafafa}.g{font:700 21px Arial;color:#4285f4}.note{font-size:12px;color:#87918c;margin-top:18px}
 </style></head><body><main class="card"><div class="logo">Expense<span>Pilot</span></div><div class="leaf">🌿</div><h1>Your money,<br>automatically organized.</h1><p>Sign in with Google once. ExpensePilot securely reads transaction-alert emails and puts them in your review inbox.</p><a class="google" href="/auth/google"><span class="g">G</span> Continue with Google</a><div class="note">Read-only Gmail access · We cannot send or delete email · <a href="/privacy">Privacy policy</a></div></main></body></html>`, {
@@ -591,6 +593,8 @@ export default {
       if (url.pathname === '/health') return json({ ok: true, runtime: 'cloudflare-worker', database: 'd1', auth: 'google' });
       if (url.pathname.startsWith('/auth/')) return await handleAuth(request, env);
       if (url.pathname === '/privacy' && request.method === 'GET') return privacyPage();
+      // Install files must load without a session: browsers fetch the manifest and icons without cookies.
+      if (request.method === 'GET' && PUBLIC_ASSETS.has(url.pathname)) return env.ASSETS.fetch(request);
 
       const user = await currentUser(request, env);
       const apiPath = url.pathname === '/bootstrap' || url.pathname === '/dashboard' || url.pathname === '/review' || url.pathname === '/transactions' || url.pathname === '/categories' || url.pathname === '/friends' || url.pathname === '/gmail/sync' || url.pathname.startsWith('/review/');

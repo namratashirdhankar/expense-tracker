@@ -29,3 +29,20 @@ describe('public pages', () => {
     expect(await res.text()).toContain('href="/privacy"');
   });
 });
+
+describe('install as an app', () => {
+  it('serves the manifest and icons without a session', async () => {
+    const served: string[] = [];
+    const env = { DB: d1(migratedSqlite()), ASSETS: { fetch: async (r: Request) => { served.push(new URL(r.url).pathname); return new Response('asset'); } } } as any;
+    for (const path of ['/manifest.webmanifest', '/icon-192.png', '/icon-512.png', '/apple-touch-icon.png']) {
+      const res = await app.fetch(new Request('https://app.example' + path), env);
+      expect(await res.text()).toBe('asset');
+    }
+    expect(served).toHaveLength(4);
+    // Everything else still needs signing in.
+    expect(await (await app.fetch(new Request('https://app.example/assets/index.js'), env)).text()).toContain('Continue with Google');
+  });
+  it('links the manifest from the sign-in page', async () => {
+    expect(await (await get('/')).text()).toContain('rel="manifest"');
+  });
+});

@@ -193,3 +193,49 @@ describe('categories on sync', () => {
     expect((sqlite.prepare("SELECT category_id, merchant FROM transactions WHERE id NOT LIKE 't-%'").get() as any)).toMatchObject({ category_id: 'c-food' });
   });
 });
+
+describe('EMI conversions', () => {
+  it('removes pending SmartEMI items without re-reading Gmail, keeps approved ones, and never re-imports them', async () => {
+    sqlite.exec(`
+      INSERT INTO transactions (id,user_id,amount,currency,type,review_status,description,merchant,merchant_raw,occurred_at,created_at,updated_at) VALUES
+        ('t-emi','u1',10544,'INR','EXPENSE','PENDING','Card xx6683 Update: SmartEMI is now active','Card xx6683 Update SmartEMI is no','x','2026-12-14T00:00:00Z','2026-12-14','2026-12-14'),
+        ('t-ok','u1',420,'INR','EXPENSE','PENDING','UPI txn','Swiggy','Swiggy','2026-12-14T00:00:00Z','2026-12-14','2026-12-14'),
+        ('t-emi-approved','u1',999,'INR','EXPENSE','APPROVED','SmartEMI','SmartEMI','SmartEMI','2026-12-10T00:00:00Z','2026-12-10','2026-12-10');
+      INSERT INTO imported_messages (id,user_id,provider,provider_message_id,sender,subject,confidence,transaction_id,parser_version) VALUES
+        ('m-emi','u1','gmail','g-emi','HDFC <alerts@hdfcbank.bank.in>','Card xx6683 Update: SmartEMI is now active','high','t-emi',1),
+        ('m-ok','u1','gmail','g-ok','HDFC <alerts@hdfcbank.bank.in>','UPI txn','high','t-ok',2),
+        ('m-emi-approved','u1','gmail','g-emi-approved','HDFC <alerts@hdfcbank.bank.in>','SmartEMI','high','t-emi-approved',1);
+    `);
+    const emi: Mail = { id: 'g-emi', from: 'HDFC <alerts@hdfcbank.bank.in>', subject: 'Card xx6683 Update: SmartEMI is now active', body: 'Rs.10,544 has been converted into SmartEMI.' };
+    fakeGmail([emi]);
+    const env = { DB: d1(sqlite) } as any;
+    const result = await syncGmailV2(env, user, 'token');
+    expect(result).toMatchObject({ imported: 0, removedNonTransactions: 1 });
+    expect(fetched).toEqual([]);
+    const ids = (sqlite.prepare('SELECT id FROM transactions ORDER BY id').all() as any[]).map(r => r.id);
+    expect(ids).toEqual(['t-emi-approved', 't-ok']);
+    expect(sqlite.prepare("SELECT confidence, transaction_id FROM imported_messages WHERE id = 'm-emi'").get()).toEqual({ confidence: 'ignored', transaction_id: null });
+  });
+
+  it('shares the fetch budget between new emails and re-reading old Review items', async () => {
+    const hdfc = 'HDFC Bank <alerts@hdfcbank.bank.in>';
+    const mails: Mail[] = [];
+    for (let i = 0; i < 20; i++) {
+      sqlite.prepare(`INSERT INTO transactions (id,user_id,amount,currency,type,review_status,description,merchant,merchant_raw,occurred_at,created_at,updated_at)
+        VALUES (?, 'u1', 10, 'INR', 'EXPENSE', 'PENDING', 'Rs. 10', 'Rs. 10', 'Rs. 10', '2026-12-01T00:00:00Z', '2026-12-01', '2026-12-01')`).run(`old${i}`);
+      sqlite.prepare(`INSERT INTO imported_messages (id,user_id,provider,provider_message_id,sender,subject,confidence,transaction_id) VALUES (?, 'u1', 'gmail', ?, ?, 'Rs. 10', 'medium', ?)`).run(`mo${i}`, `old${i}`, hdfc, `old${i}`);
+      mails.push({ id: `old${i}`, from: hdfc, subject: 'Rs. 10', body: `Rs.10.00 has been debited from account **1234 to VPA shop${i}@ybl SHOP ${i} on 01-12-26.` });
+    }
+    const fresh: Mail[] = Array.from({ length: 40 }, (_, i) => ({ id: `new${i}`, from: hdfc, subject: 'UPI txn', body: `Rs.${i + 1}.00 has been debited from account **1234 to VPA cafe${i}@ybl CAFE ${i} on 02-12-26.` }));
+    fakeGmail(fresh);
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith('/messages')) return Response.json({ messages: fresh.map(m => ({ id: m.id })) });
+      const id = url.pathname.split('/').pop()!;
+      const mail = [...fresh, ...mails].find(m => m.id === id)!;
+      return Response.json({ id, snippet: '', internalDate: String(Date.parse('2026-12-02T10:00:00Z')), payload: { mimeType: 'text/plain', headers: [{ name: 'From', value: mail.from }, { name: 'Subject', value: mail.subject }], body: { data: b64(mail.body) } } });
+    }));
+    const result = await syncGmailV2({ DB: d1(sqlite) } as any, user, 'token');
+    expect(result).toMatchObject({ imported: 15, repaired: 10, more: true, checked: 25 });
+  });
+});

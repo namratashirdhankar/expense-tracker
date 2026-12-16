@@ -173,7 +173,9 @@ const LIKELY_TRANSACTION = /(?:₹|\binr|\brs\.?)\s*[\d,]+(?:\.\d+)?\s+(?:has\s+
 // Possible: also appears in adverts, so it only counts when nothing looks promotional.
 const POSSIBLE_TRANSACTION = /\bspent\s+(?:on|at|using|via|from)\b|\bwithdrawn\s+(?:from|at)\b|\bpaid\s+(?:to|at|from|via|using)\b|\bdebited\s+(?:from|to|for|with|by|via|at|towards)\b|\bcredited\s+(?:to|in|into|from|with|by)\b|\b(?:payment|transfer)\s+(?:of\s+)?(?:₹|inr|rs\.?)\s*[\d,]+(?:\.\d+)?\s+(?:to|from|towards)\b/i;
 // Never transactions, whatever else the email says.
-const NEVER_TRANSACTION = /\bOTP\b|one[\s-]time\s+password|verification\s+code/i;
+// EMI conversions restructure a purchase that was already counted; importing them would count it twice.
+const EMI_CONVERSION = /smart\s*-?\s*emi|\bemi\s+(?:conversion|booking|booked|is\s+now\s+active)|convert(?:ed)?\s+(?:it\s+|this\s+|your\s+)?(?:\w+\s+){0,3}(?:in)?to\s+(?:an?\s+)?emis?\b|\bflexipay\b|dial[\s-]?an[\s-]?emi|\b(?:jumbo|insta)\s+loan\b/i;
+const NEVER_TRANSACTION = new RegExp(String.raw`\bOTP\b|one[\s-]time\s+password|verification\s+code|` + EMI_CONVERSION.source, 'i');
 // Subjects of offers, statements and reminders.
 const PROMO_SUBJECT = /smart\s*-?\s*emi|\bemi\b.*\b(?:offer|convert|conversion)\b|\bconvert\b|pre-?approved|\boffers?\b|\bexclusive\b|\beligible\b|\bupgrade\b|\blimit\s+(?:increase|enhancement)|\bloan\b|insurance|\bstatement\b|amount\s+due|payment\s+due|\bdue\s+date\b|\breminder\b|\bnewsletter\b|\binvit|\bwebinar\b|reward\s+points|\bcoupon\b|\bdiscount\b|\bsale\b|\bcashback\s+offer|\bkyc\b/i;
 // The same signals inside the body.
@@ -387,6 +389,32 @@ async function recategorizePending(env: Env, userId: string, categories: Categor
   return changes.length;
 }
 
+/**
+ * Removes pending Review items whose stored subject or merchant shows an EMI conversion (SmartEMI and similar), without
+ * fetching the email: the subject is enough, and these are never new spending. Their emails are remembered as ignored.
+ */
+async function removePendingEmiConversions(env: Env, userId: string) {
+  const candidates = (await env.DB.prepare(`
+    SELECT im.id AS message_row_id, im.subject, t.id AS transaction_id, t.merchant, t.description, t.account_id
+    FROM imported_messages im JOIN transactions t ON t.id = im.transaction_id AND t.user_id = im.user_id
+    WHERE im.user_id = ? AND im.provider = 'gmail' AND t.review_status = 'PENDING'
+      AND (lower(coalesce(im.subject,'') || ' ' || coalesce(t.merchant,'') || ' ' || coalesce(t.description,'')) LIKE '%emi%'
+        OR lower(coalesce(im.subject,'') || ' ' || coalesce(t.description,'')) LIKE '%flexipay%'
+        OR lower(coalesce(im.subject,'') || ' ' || coalesce(t.description,'')) LIKE '%loan%')
+  `).bind(userId).all<Row>()).results
+    .filter(row => EMI_CONVERSION.test(`${row.subject || ''}\n${row.merchant || ''}\n${row.description || ''}`));
+  if (!candidates.length) return 0;
+  const ids = JSON.stringify(candidates.map(row => ({ tx: row.transaction_id, msg: row.message_row_id })));
+  const results = await env.DB.batch([
+    env.DB.prepare(`UPDATE imported_messages SET confidence = 'ignored', transaction_id = NULL, sender = NULL, subject = NULL, parser_version = ?3
+      WHERE user_id = ?1 AND id IN (SELECT j.value ->> '$.msg' FROM json_each(?2) j)`).bind(userId, ids, PARSER_VERSION),
+    env.DB.prepare(`DELETE FROM transactions WHERE user_id = ?1 AND review_status = 'PENDING' AND id IN (SELECT j.value ->> '$.tx' FROM json_each(?2) j)`).bind(userId, ids),
+    env.DB.prepare(`UPDATE accounts SET active = 0 WHERE user_id = ? AND type = 'email_import' AND active = 1
+      AND NOT EXISTS (SELECT 1 FROM transactions t WHERE t.account_id = accounts.id OR t.transfer_account_id = accounts.id)`).bind(userId),
+  ]);
+  return results[1].meta?.changes ?? candidates.length;
+}
+
 // Bump when classification or merchant extraction changes; pending items from older versions are re-read on sync.
 const PARSER_VERSION = 2;
 
@@ -449,6 +477,14 @@ export async function syncGmailV2(env: Env, user: AuthUser, accessToken?: string
 
   // Keep comfortably below Cloudflare's per-invocation subrequest ceiling.
   const MAX_MESSAGE_FETCHES = 25;
+  // Pending items from an older parser are re-read in the same budget: new emails get at most 15 fetches while any
+  // are waiting, so fixing old items never has to wait until every new email has been read.
+  const removedEmi = await removePendingEmiConversions(env, user.id);
+  const staleWaiting = await env.DB.prepare(`
+    SELECT COUNT(*) AS n FROM imported_messages im JOIN transactions t ON t.id = im.transaction_id AND t.user_id = im.user_id
+    WHERE im.user_id = ? AND im.provider = 'gmail' AND im.parser_version < ? AND t.review_status = 'PENDING'
+  `).bind(user.id, PARSER_VERSION).first<Row>();
+  const newEmailBudget = Number(staleWaiting?.n || 0) > 0 ? 15 : MAX_MESSAGE_FETCHES;
 
   for (const messageId of messageIds) {
     const existingMessage = await env.DB.prepare(`
@@ -475,7 +511,7 @@ export async function syncGmailV2(env: Env, user: AuthUser, accessToken?: string
       unparsed++;
       continue;
     }
-    if (gmailFetches >= MAX_MESSAGE_FETCHES) { more = true; break; }
+    if (gmailFetches >= newEmailBudget) { more = true; break; }
 
     gmailFetches++;
     const response = await fetch(
@@ -587,10 +623,10 @@ export async function syncGmailV2(env: Env, user: AuthUser, accessToken?: string
     }
   }
 
-  // Re-read the emails behind Review items imported by an older parser, with whatever fetch budget is left.
+  // Re-read the emails behind Review items imported by an older parser, with the rest of the fetch budget.
   let repaired = 0;
-  let removedNonTransactions = 0;
-  if (!more) {
+  let removedNonTransactions = removedEmi;
+  {
     const budget = MAX_MESSAGE_FETCHES - gmailFetches;
     const stale = (await env.DB.prepare(`
       SELECT im.id AS message_row_id, im.provider_message_id, t.id AS transaction_id, t.type, t.account_id, t.merchant, t.merchant_raw

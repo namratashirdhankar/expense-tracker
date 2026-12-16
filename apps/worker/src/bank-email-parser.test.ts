@@ -18,6 +18,8 @@ const promos = {
   statement: { subject: 'Your HDFC Bank Prepaid Card statement', body: 'Total amount due Rs. 23,090.28. Minimum amount due Rs. 1,155. Payment due date 05-01-2027. Account XX1234.' },
   loan: { subject: 'Pre-approved personal loan of Rs 5,00,000', body: 'Get Rs 5,00,000 credited to your account in 10 seconds. Apply now.' },
   points: { subject: 'Earn more on dining', body: 'Earn 5X reward points on every ₹100 spent on dining with your HDFC Bank Credit Card.' },
+  smartEmiActive: { subject: 'Card xx6683 Update: SmartEMI is now active', body: 'Dear Customer, Rs.10,544 has been converted into SmartEMI on your HDFC Bank Credit Card xx6683. A processing fee of Rs 199 has been charged. EMI amount Rs 1,012 for 12 months.' },
+  emiBooked: { subject: 'Transaction alert', body: 'Your EMI booking of Rs 25,000 on card ending 1234 is successful. Converted into EMI for 6 months.' },
   otp: { subject: 'OTP for transaction', body: 'OTP for transaction of Rs 999.00 at AMAZON on your card ending 1234 is 123456. Do not share.' },
 };
 
