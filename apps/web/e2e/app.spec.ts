@@ -438,7 +438,7 @@ test.describe('ExpensePilot real Worker + D1 flows', () => {
     const chatResponse = page.waitForResponse(r => r.url().endsWith('/agent/chat') && r.request().method() === 'POST');
     await page.getByRole('button', { name: 'Send message' }).click();
     expect((await chatResponse).status()).toBe(200);
-    await expect(page.getByText('IN REVIEW')).toBeVisible();
+    await expect(page.getByText('IN REVIEW', { exact: true })).toBeVisible();
     await expect(page.getByLabel('Message the expense assistant')).toBeEnabled();
   });
 
@@ -452,7 +452,7 @@ test.describe('ExpensePilot real Worker + D1 flows', () => {
     await page.getByRole('button', { name: 'Send message' }).click();
     const body = await (await chatResponse).json();
     expect(body).toMatchObject({ saved: true, inReview: true, draft: { amount: 250 } });
-    await expect(page.getByText('IN REVIEW')).toBeVisible();
+    await expect(page.getByText('IN REVIEW', { exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Confirm & save' })).toHaveCount(0);
     const review = (await (await page.request.get('/review')).json()) as { id: string; amount: number }[];
     expect(review.find(item => item.id === body.draft.id)).toMatchObject({ amount: 250 });
