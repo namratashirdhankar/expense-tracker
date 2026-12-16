@@ -10,6 +10,7 @@
 //   POST /import/statement/commit  { ...same, accountId?, includeDuplicateLines?: number[], excludeLines?: number[] }
 import { normalizeMerchant } from './merchant';
 import { ensureMerchantKeys, loadRuleMatcher } from './merchant-rules';
+import { categoryForMerchant, type CategoryChoice } from './categorize';
 import { istDateSql } from './ist';
 
 type Row = Record<string, any>;
@@ -379,13 +380,16 @@ export async function commitStatement(db: D1Database, userId: string, rows: Stat
   const sender = `CSV statement · ${options.fileName}`.slice(0, 200);
   // One query for all rules, matched in memory (D1 free plan allows 50 queries per invocation).
   const ruleFor = await loadRuleMatcher(db, userId);
+  const categories = (await db.prepare('SELECT id, name, kind FROM categories WHERE user_id = ? AND archived = 0').bind(userId).all<CategoryChoice>()).results;
   const payload = chosen.map(row => {
     const rule = ruleFor(row.merchantKey, row.type!);
+    // No rule: let the merchant name pick one of the user's categories (left uncategorized when nothing fits).
+    const guess = rule ? null : categoryForMerchant(categories, row.merchant, row.description, row.type!);
     return {
       tx: crypto.randomUUID(), msg: crypto.randomUUID(), ref: `${importId}:${row.line}`,
       amount: row.amount, type: row.type, description: row.description, merchant: row.merchant || row.description, key: row.merchantKey,
-      at: `${row.date}T12:00:00.000Z`, category: rule?.categoryId || null, subcategory: rule?.subcategoryId || null,
-      source: rule ? 'rule' : null, confidence: rule ? 'high' : 'medium',
+      at: `${row.date}T12:00:00.000Z`, category: rule?.categoryId || guess?.id || null, subcategory: rule?.subcategoryId || null,
+      source: rule ? 'rule' : null, confidence: rule || guess ? 'high' : 'medium',
     };
   });
   // Rows travel as one JSON parameter, so an import is two statements per chunk regardless of its size. Both run in

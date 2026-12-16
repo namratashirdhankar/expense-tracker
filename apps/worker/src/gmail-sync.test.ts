@@ -173,3 +173,23 @@ describe('re-reading Review items from the older parser', () => {
     expect((sqlite.prepare("SELECT COUNT(*) AS n FROM transactions WHERE merchant LIKE 'Shop%'").get() as any).n).toBe(30);
   });
 });
+
+describe('categories on sync', () => {
+  it('categorizes new imports by merchant and fixes uncategorized Review items, leaving user choices alone', async () => {
+    sqlite.exec(`
+      INSERT INTO categories (id,user_id,name,icon,kind) VALUES ('c-food','u1','Food','🍔','expense'),('c-bills','u1','Bills','💳','expense'),('c-other','u1','Other','✨','expense');
+      INSERT INTO transactions (id,user_id,amount,currency,type,review_status,description,merchant,merchant_raw,occurred_at,category_id,category_source,created_at,updated_at) VALUES
+        ('t-wrong','u1',250,'INR','EXPENSE','PENDING','x','Zomato','Zomato','2026-12-01T00:00:00Z','c-bills',NULL,'2026-12-01','2026-12-01'),
+        ('t-user','u1',90,'INR','EXPENSE','PENDING','x','Zomato','Zomato','2026-12-01T00:00:00Z','c-bills','user','2026-12-01','2026-12-01'),
+        ('t-unknown','u1',40,'INR','EXPENSE','PENDING','x','Ravi Kumar','Ravi Kumar','2026-12-01T00:00:00Z','c-bills',NULL,'2026-12-01','2026-12-01');
+    `);
+    fakeGmail([{ id: 'b1', from: 'HDFC Bank <alerts@hdfcbank.bank.in>', subject: 'UPI txn', body: 'Rs.420.00 has been debited from account **1234 to VPA swiggy.stores@axb SWIGGY LIMITED on 16-12-26. Alert footer: pay your credit card bill on mobile banking.' }]);
+    const result = await syncGmailV2({ DB: d1(sqlite) } as any, user, 'token');
+    expect(result).toMatchObject({ imported: 1, recategorized: 2 });
+    const cat = (id: string) => (sqlite.prepare('SELECT category_id FROM transactions WHERE id = ?').get(id) as any).category_id;
+    expect(cat('t-wrong')).toBe('c-food');
+    expect(cat('t-user')).toBe('c-bills');
+    expect(cat('t-unknown')).toBe('c-other');
+    expect((sqlite.prepare("SELECT category_id, merchant FROM transactions WHERE id NOT LIKE 't-%'").get() as any)).toMatchObject({ category_id: 'c-food' });
+  });
+});

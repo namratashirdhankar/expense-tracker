@@ -1,6 +1,7 @@
 import app from './index';
 import { normalizeMerchant } from './merchant';
-import { findRule } from './merchant-rules';
+import { findRule, loadRuleMatcher } from './merchant-rules';
+import { categoryForMerchant, type CategoryChoice } from './categorize';
 
 interface Env {
   DB: D1Database;
@@ -244,17 +245,6 @@ function transactionReference(text: string) {
   return null;
 }
 
-function categoryNameFor(merchant: string, text: string, type: string) {
-  const haystack = `${merchant} ${text}`.toLowerCase();
-  if (type === 'INCOME' && /salary/.test(haystack)) return 'Salary';
-  if (/swiggy|zomato|restaurant|cafe|food|dining|blinkit|zepto|instamart/.test(haystack)) return 'Food';
-  if (/uber|ola|rapido|flight|airlines|irctc|train|metro|fuel|petrol/.test(haystack)) return 'Travel';
-  if (/amazon|flipkart|myntra|ajio|shopping|store/.test(haystack)) return 'Shopping';
-  if (/electricity|mobile|broadband|recharge|bill|insurance|credit card/.test(haystack)) return 'Bills';
-  if (/sip|mutual fund|stock|investment|zerodha|groww/.test(haystack)) return 'Investment';
-  return 'Other';
-}
-
 function providerFromSender(sender: string) {
   const lower = sender.toLowerCase();
   if (lower.includes('hdfc')) return 'HDFC';
@@ -360,6 +350,43 @@ async function markDuplicate(env: Env, userId: string, messageId: string, sender
   `).bind(crypto.randomUUID(), userId, messageId, sender, subject).run();
 }
 
+/**
+ * Re-picks categories for Review items the user hasn't categorized (category_source NULL): a learned merchant rule
+ * first, then the merchant name. Fixes items the older text-based guess put in the wrong category. Two queries plus
+ * one batched update, however many items are waiting.
+ */
+async function recategorizePending(env: Env, userId: string, categories: CategoryChoice[]) {
+  const pending = (await env.DB.prepare(`
+    SELECT id, type, merchant, merchant_raw, merchant_key, category_id, subcategory_id FROM transactions
+    WHERE user_id = ? AND review_status = 'PENDING' AND category_source IS NULL AND type IN ('EXPENSE', 'INCOME')
+  `).bind(userId).all<Row>()).results;
+  if (!pending.length) return 0;
+  const ruleFor = await loadRuleMatcher(env.DB, userId);
+  const other = categories.find(c => c.name.trim().toLowerCase() === 'other' && (c.kind || 'expense') === 'expense') || null;
+  const changes: { id: string; category: string | null; subcategory: string | null; source: string | null }[] = [];
+  for (const row of pending) {
+    const key = row.merchant_key || normalizeMerchant(row.merchant || row.merchant_raw).key;
+    const rule = ruleFor(key, row.type);
+    const guess = rule ? null : categoryForMerchant(categories, row.merchant, row.merchant_raw, row.type);
+    const category = rule?.categoryId ?? guess?.id ?? (row.type === 'EXPENSE' ? other?.id ?? null : null);
+    const subcategory = rule?.subcategoryId ?? null;
+    if (category === (row.category_id ?? null) && !rule) continue;
+    if (rule && category === row.category_id && subcategory === (row.subcategory_id ?? null)) continue;
+    changes.push({ id: row.id, category, subcategory: rule ? subcategory : null, source: rule ? 'rule' : null });
+  }
+  if (!changes.length) return 0;
+  await env.DB.prepare(`
+    UPDATE transactions SET
+      category_id = (SELECT j.value ->> '$.category' FROM json_each(?2) j WHERE j.value ->> '$.id' = transactions.id),
+      subcategory_id = (SELECT j.value ->> '$.subcategory' FROM json_each(?2) j WHERE j.value ->> '$.id' = transactions.id),
+      category_source = (SELECT j.value ->> '$.source' FROM json_each(?2) j WHERE j.value ->> '$.id' = transactions.id),
+      updated_at = ?3
+    WHERE user_id = ?1 AND review_status = 'PENDING' AND category_source IS NULL
+      AND id IN (SELECT j.value ->> '$.id' FROM json_each(?2) j)
+  `).bind(userId, JSON.stringify(changes), new Date().toISOString()).run();
+  return changes.length;
+}
+
 // Bump when classification or merchant extraction changes; pending items from older versions are re-read on sync.
 const PARSER_VERSION = 2;
 
@@ -409,6 +436,8 @@ async function reparseImportedMessage(env: Env, userId: string, token: string, r
 export async function syncGmailV2(env: Env, user: AuthUser, accessToken?: string) {
   const token = accessToken || await getFreshAccessToken(env, user.id);
   const messageIds = await listCandidateMessageIds(token);
+  const categories = (await env.DB.prepare('SELECT id, name, kind FROM categories WHERE user_id = ? AND archived = 0')
+    .bind(user.id).all<CategoryChoice>()).results;
 
   let imported = 0;
   let duplicates = 0;
@@ -502,13 +531,10 @@ export async function syncGmailV2(env: Env, user: AuthUser, accessToken?: string
     // fingerprints stay stable); the normalized name is displayed and its key matches the user's merchant rules.
     const normalized = normalizeMerchant(merchant);
     const rule = await findRule(env.DB, user.id, normalized.key, type);
-    const categoryName = categoryNameFor(merchant, combined, type);
-    const category = rule
-      ? { id: rule.categoryId }
-      : await env.DB.prepare(
-        'SELECT id FROM categories WHERE user_id = ? AND name = ? AND archived = 0 LIMIT 1',
-      ).bind(user.id, categoryName).first<Row>();
-    const confidence = rule || categoryName !== 'Other' ? 'high' : 'medium';
+    // A learned rule wins; otherwise the merchant name picks one of the user's categories (never the email's other text).
+    const guessed = rule ? null : categoryForMerchant(categories, normalized.name, merchant, type);
+    const category = rule ? { id: rule.categoryId } : guessed;
+    const confidence = category ? 'high' : 'medium';
     const accountId = await accountForSender(env, user.id, sender);
     const txId = crypto.randomUUID();
     const now = new Date().toISOString();
@@ -581,10 +607,13 @@ export async function syncGmailV2(env: Env, user: AuthUser, accessToken?: string
     }
   }
 
+  const recategorized = await recategorizePending(env, user.id, categories);
+
   await env.DB.prepare('UPDATE user_auth SET last_sync_at = ? WHERE user_id = ?')
     .bind(new Date().toISOString(), user.id).run();
 
   return {
+    recategorized,
     repaired,
     removedNonTransactions,
     imported,
