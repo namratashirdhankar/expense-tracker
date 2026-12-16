@@ -1,5 +1,8 @@
 import { istDate, istDayStartUtc } from './ist';
 
+import { categoryForMerchant } from './categorize';
+import { normalizeMerchant } from './merchant';
+
 interface AgentEnv { DB: D1Database; OPENAI_API_KEY?: string; OPENAI_MODEL?: string; OPENAI_BASE_URL?: string }
 
 // Any OpenAI-compatible chat API works, e.g. OpenRouter with OPENAI_BASE_URL=https://openrouter.ai/api/v1.
@@ -83,13 +86,20 @@ export async function agentRequest(request: Request, env: AgentEnv, userId: stri
     const amount = result.amount;
     const description = typeof result.description === 'string' ? result.description.trim() : '';
     if (typeof amount !== 'number' || !Number.isFinite(amount) || amount <= 0 || amount > 1000000000 || Math.abs(Math.round(amount * 100) - amount * 100) > 1e-7 || !description || description.length > 200) return json({ text: 'Please provide an expense description and a valid amount in INR (up to two decimal places).' });
-    const category = categories.find(c => c.id === result.categoryId) || null;
+    const category = categories.find(c => c.id === result.categoryId)
+      || categoryForMerchant(categories.map(c => ({ ...c, kind: 'expense' })), description, description, 'EXPENSE') || null;
     const id = crypto.randomUUID();
+    const merchant = normalizeMerchant(description);
+    // The expense goes to the Review Inbox as PENDING: it counts nowhere until the user approves it there, so the user
+    // checks the model's reading later instead of confirming in the chat. The transaction ID is the draft ID.
     await env.DB.batch([
-      env.DB.prepare('INSERT INTO agent_drafts (id,user_id,amount,description,category_id,created_at) VALUES (?, ?, ?, ?, ?, ?)').bind(id, userId, amount, description, category?.id || null, now),
+      env.DB.prepare('INSERT INTO agent_drafts (id,user_id,amount,description,category_id,created_at,confirmed_at) VALUES (?, ?, ?, ?, ?, ?, ?)').bind(id, userId, amount, description, category?.id || null, now, now),
       env.DB.prepare("INSERT INTO agent_audit (id,user_id,draft_id,action,created_at) VALUES (?, ?, ?, 'proposed', ?)").bind(crypto.randomUUID(), userId, id, now),
+      env.DB.prepare(`INSERT INTO transactions (id,user_id,amount,currency,type,review_status,description,merchant,merchant_raw,merchant_key,occurred_at,category_id,note,created_at,updated_at)
+        VALUES (?, ?, ?, 'INR', 'EXPENSE', 'PENDING', ?, ?, ?, ?, ?, ?, 'Added from AI chat', ?, ?)`).bind(id, userId, amount, description, merchant.name || description, description, merchant.key || null, now, category?.id || null, now, now),
+      env.DB.prepare("INSERT INTO agent_audit (id,user_id,draft_id,action,created_at) VALUES (?, ?, ?, 'queued_for_review', ?)").bind(crypto.randomUUID(), userId, id, now),
     ]);
-    return json({ text: `Please check the details before saving. The expense date will be today (${istDate(now)}).`, draft: { id, amount, description, category: category?.name || 'Uncategorized' } });
+    return json({ text: `Added to your Review Inbox for today (${istDate(now)}). Approve it there when you're ready; it won't count until you do.`, draft: { id, amount, description, category: category?.name || 'Uncategorized' }, saved: true, inReview: true });
   }
   if (result.intent === 'summary') {
     const validDate = (s: unknown): s is string => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s)) && new Date(s).toISOString().slice(0, 10) === s;

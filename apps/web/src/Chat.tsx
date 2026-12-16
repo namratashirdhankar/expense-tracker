@@ -4,7 +4,7 @@ import { apiUrl, dateTimeLabel as dateLabel, money } from './lib';
 
 const CONVERSATION_KEY = 'expensepilot.agent.conversation';
 type Draft = { id: string; amount: number; description: string; category: string };
-type Message = { id: string; role: 'assistant' | 'user'; text: string; draft?: Draft; confirmed?: boolean };
+type Message = { id: string; role: 'assistant' | 'user'; text: string; draft?: Draft; confirmed?: boolean; inReview?: boolean };
 type Pending = { interruptId: string; callId: string; tool: string; args: Record<string, unknown> };
 type View = { messages: { id?: string; role: 'user' | 'assistant'; content: string }[]; pending: Pending[] };
 type Operation = { path: string; body: Record<string, unknown> };
@@ -16,7 +16,7 @@ type Target = {
 };
 export const NOT_CONNECTED = 'The assistant isn\'t connected yet — you can still add transactions from the form.';
 const welcome: Message = { id: 'welcome', role: 'assistant', text: 'Add a transaction, find something you recorded, or ask about your spending. I will ask you to confirm before saving, changing, or deleting a transaction.' };
-const basicWelcome: Message = { id: 'welcome', role: 'assistant', text: 'Here\'s what I can do without AI: record a simple expense (like “₹420 at Swiggy for dinner”) and tell you how much you spent in a month. I will ask you to confirm before saving.' };
+const basicWelcome: Message = { id: 'welcome', role: 'assistant', text: 'Here\'s what I can do without AI: record a simple expense (like “₹420 at Swiggy for dinner”) and tell you how much you spent in a month. Expenses you add here wait in Review until you approve them.' };
 const PROMPTS = {
   basic: [['🍜', '₹420 at Swiggy', '₹420 at Swiggy for dinner'], ['📊', 'Last month', 'How much did I spend last month?']],
   platform: [
@@ -158,7 +158,7 @@ export default function Chat({ onBack, onOpenForm }: { onBack: () => void; onOpe
     locked.current = true; setBusy(true); setError(''); setLocalRetry(null);
     try {
       const result = await request('/agent/chat', { message });
-      add({ role: 'assistant', text: result.text, draft: result.draft });
+      add({ role: 'assistant', text: result.text, draft: result.draft, confirmed: Boolean(result.draft && result.saved), inReview: Boolean(result.inReview) });
     } catch (cause) {
       setLocalRetry(message);
       setError(cause instanceof Error ? cause.message : 'Unable to process your request.');
@@ -206,7 +206,7 @@ export default function Chat({ onBack, onOpenForm }: { onBack: () => void; onOpe
     <section className="chat-hero"><div><span className="eyebrow">Your AI assistant ✨</span><h1>Your money,<br />in a conversation.</h1><p>{provider === 'platform' ? 'Find transactions, record spending, and review changes before they happen. Your requests and relevant financial details are sent to the configured AI provider.' : basic ? 'Record a simple expense or ask about your spending. Confirm the details before saving. Basic mode runs inside ExpensePilot.' : 'Record an expense or ask about your spending. Confirm the details before saving. Your requests and relevant financial details are sent to the configured AI provider.'}</p></div><div className="hero-sticker">💬<span>💸</span></div></section>
     {basic && <div className="chat-notice" role="status"><p><strong>{NOT_CONNECTED}</strong> Here I can still record simple expenses and answer spending totals. Finding, editing and deleting transactions will be available once it's connected.</p><button type="button" onClick={onOpenForm ?? onBack}>Open the form</button></div>}
     <section className="chat-window" aria-label="Expense conversation" aria-busy={busy} aria-live="polite">
-      {messages.map(message => <article className={`message ${message.role}`} key={message.id}>{message.role === 'assistant' && <div className="bot-avatar" aria-hidden="true">₹</div>}<div className="message-body"><span className="sr-only">{message.role === 'assistant' ? 'Assistant: ' : 'You: '}</span><p>{message.text}</p>{message.draft && <div className="transaction-card"><div><small>{message.confirmed ? 'SAVED' : 'NOT SAVED'}</small><strong>{message.draft.description}</strong><span className="category-tag">{message.draft.category}</span></div><b>{money(message.draft.amount)}</b>{!message.confirmed && <button type="button" disabled={busy} onClick={() => void confirmLegacy(message)}>Confirm &amp; save</button>}</div>}</div></article>)}
+      {messages.map(message => <article className={`message ${message.role}`} key={message.id}>{message.role === 'assistant' && <div className="bot-avatar" aria-hidden="true">₹</div>}<div className="message-body"><span className="sr-only">{message.role === 'assistant' ? 'Assistant: ' : 'You: '}</span><p>{message.text}</p>{message.draft && <div className="transaction-card"><div><small>{message.inReview ? 'IN REVIEW' : message.confirmed ? 'SAVED' : 'NOT SAVED'}</small><strong>{message.draft.description}</strong><span className="category-tag">{message.draft.category}</span></div><b>{money(message.draft.amount)}</b>{!message.confirmed && <button type="button" disabled={busy} onClick={() => void confirmLegacy(message)}>Confirm &amp; save</button>}</div>}</div></article>)}
       {action && <section className={`action-review${isDelete ? ' deletion-review' : ''}`} aria-label="Review transaction change" aria-describedby="review-summary">
         <span className="eyebrow">{isDelete ? '⚠️ Permanent change' : 'Confirmation required'}</span><h2 ref={reviewRef} tabIndex={-1}>{isDelete ? 'Delete this transaction?' : isUpdate ? 'Update this transaction?' : 'Save this transaction?'}</h2>
         {needsTarget && <div className="target-transaction">{target ? <><strong>{target.description}</strong><b>{money(target.amount)}</b>{target.occurredAt && <span>{dateLabel(target.occurredAt)}</span>}{target.category?.name && <span className="category-tag">{target.category.name}</span>}</> : <p role={targetError ? 'alert' : undefined}>{targetError || 'Loading the transaction to review…'}</p>}</div>}

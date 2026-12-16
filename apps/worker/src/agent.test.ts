@@ -31,12 +31,21 @@ describe('expense agent', () => {
     expect((await res.json() as any).text).toContain('valid amount');
     expect(db.batch).not.toHaveBeenCalled();
   });
-  it('creates a draft, not a transaction, before confirmation', async () => {
+  it('puts the expense in the Review Inbox as pending, never approved', async () => {
     const { db, statements } = database(); model({ intent: 'expense', amount: 12.5, description: 'Lunch', categoryId: 'cat' });
     const res = await agentRequest(request('/agent/chat', { message: 'lunch 12.50' }), { DB: db, OPENAI_API_KEY: 'key' }, 'user');
-    expect((await res.json() as any).draft.amount).toBe(12.5);
+    const body = await res.json() as any;
+    expect(body).toMatchObject({ saved: true, inReview: true, draft: { amount: 12.5, category: 'Food' } });
+    const insert = statements.find(s => s.sql.includes('INSERT INTO transactions'));
+    expect(insert?.sql).toContain("'PENDING'");
+    expect(insert?.sql).not.toContain("'APPROVED'");
+    expect(insert?.params.slice(0, 3)).toEqual([body.draft.id, 'user', 12.5]);
     expect(statements.some(s => s.sql.includes('INSERT INTO agent_drafts'))).toBe(true);
-    expect(statements.some(s => s.sql.includes('INTO transactions'))).toBe(false);
+  });
+  it('picks a category from the merchant when the model gives none', async () => {
+    const { db } = database(); model({ intent: 'expense', amount: 300, description: 'Swiggy dinner', categoryId: null });
+    const body = await (await agentRequest(request('/agent/chat', { message: 'swiggy 300' }), { DB: db, OPENAI_API_KEY: 'key' }, 'user')).json() as any;
+    expect(body.draft.category).toBe('Food');
   });
   it('checks ownership and uses an idempotent transaction on confirmation', async () => {
     const { db, statements } = database({ amount: 12, description: 'Lunch', category_id: 'cat', created_at: new Date().toISOString(), confirmed_at: null });
@@ -82,7 +91,7 @@ describe('expense agent', () => {
     expect(res.status).toBe(200);
     const body = await res.json() as any;
     expect(body.draft).toEqual({ id: expect.any(String), amount: 420, description: 'Swiggy for dinner', category: 'Food' });
-    expect(statements.some(s => s.sql.includes('INTO transactions'))).toBe(false);
+    expect(statements.find(s => s.sql.includes('INTO transactions'))?.sql).toContain("'PENDING'");
     expect(fetchSpy).not.toHaveBeenCalled();
   });
   it('answers unsupported requests in basic mode with friendly guidance instead of an error', async () => {

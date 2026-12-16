@@ -245,6 +245,20 @@ it('preserves the legacy expense draft and confirmation flow when platform is di
   expect(requests('/agent/platform/conversations')).toHaveLength(0);
 });
 
+it('adds a chat expense to Review without a confirm step', async () => {
+  route = (path) => {
+    if (path === '/agent/status') return response({ provider: 'local', configured: true, mode: 'ai' });
+    if (path === '/agent/chat') return response({ text: 'Added to your Review Inbox.', draft: { id: 'tx-1', amount: 420, description: 'Uber to office', category: 'Travel' }, saved: true, inReview: true });
+    throw new Error(`Unexpected request ${path}`);
+  };
+  render(<Chat onBack={() => {}} />);
+  await send('paid 420 for uber to office');
+  expect(await screen.findByText('Added to your Review Inbox.')).toBeInTheDocument();
+  expect(screen.getByText('IN REVIEW')).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Confirm & save' })).not.toBeInTheDocument();
+  expect(requests('/agent/confirm')).toHaveLength(0);
+});
+
 it('shows a friendly message instead of server details when the local assistant is unavailable, and retries', async () => {
   let attempts = 0;
   route = (path) => {

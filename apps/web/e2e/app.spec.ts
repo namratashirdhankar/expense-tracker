@@ -438,23 +438,24 @@ test.describe('ExpensePilot real Worker + D1 flows', () => {
     const chatResponse = page.waitForResponse(r => r.url().endsWith('/agent/chat') && r.request().method() === 'POST');
     await page.getByRole('button', { name: 'Send message' }).click();
     expect((await chatResponse).status()).toBe(200);
-    await expect(page.getByRole('button', { name: 'Confirm & save' })).toBeVisible();
+    await expect(page.getByText('IN REVIEW')).toBeVisible();
     await expect(page.getByLabel('Message the expense assistant')).toBeEnabled();
   });
 
-  // A chat draft is not a transaction: nothing is saved until the user taps Confirm.
-  test('a chat expense is saved only after Confirm', async ({ page }) => {
-    const count = async () => ((await (await page.request.get('/transactions')).json()) as unknown[]).length;
+  // A chat expense goes to the Review Inbox as pending: it is reviewed later and never approved by the chat.
+  test('a chat expense waits in Review until approved', async ({ page }) => {
     await page.goto('/');
     await waitForHome(page);
-    const before = await count();
     await page.getByRole('button', { name: 'Open AI assistant' }).click();
     await page.getByLabel('Message the expense assistant').fill('Lunch 250');
+    const chatResponse = page.waitForResponse(r => r.url().endsWith('/agent/chat') && r.request().method() === 'POST');
     await page.getByRole('button', { name: 'Send message' }).click();
-    await expect(page.getByRole('button', { name: 'Confirm & save' })).toBeVisible();
-    expect(await count()).toBe(before);
-    await page.getByRole('button', { name: 'Confirm & save' }).click();
-    await expect.poll(count).toBe(before + 1);
+    const body = await (await chatResponse).json();
+    expect(body).toMatchObject({ saved: true, inReview: true, draft: { amount: 250 } });
+    await expect(page.getByText('IN REVIEW')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Confirm & save' })).toHaveCount(0);
+    const review = (await (await page.request.get('/review')).json()) as { id: string; amount: number }[];
+    expect(review.find(item => item.id === body.draft.id)).toMatchObject({ amount: 250 });
   });
 
   test('assistant API requires a session and a same-origin request', async ({ playwright, baseURL }) => {
