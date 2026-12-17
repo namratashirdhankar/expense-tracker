@@ -198,7 +198,7 @@ export function isBankTransactionContent(text: string, subject = '') {
 
 // Words that show a captured phrase is the customer's own account, card or bank rather than the merchant.
 const NOT_A_MERCHANT = /^(?:your|you|the|a|an|my|our|this|that|it|xx|ending|rs|inr|a\/c|ac|acct|account|card|bank|debit|credit|mobile|net|internet|beneficiary|customer|cust|vpa|upi|atm|linked|with|of|for|on|in|by|from|to)\b|\bbank\b|\b(?:prepaid|credit|debit|forex)\s+card\b|\b(?:a\/c|account|acct|card\s+(?:no|number|ending)|ending\s+(?:with|in)|xx\d|\*\*\d|bank\s+(?:card|account|a\/c)|customer\s+care|net\s*banking|mobile\s+banking)\b/i;
-const MERCHANT_END = String.raw`(?=\s+(?:on|using|via|ref|reference|for|with|from|avl|available|bal|balance|dated|date|time|card|info|txn|transaction|upi|thru|through|by|is|was|has|in|at|axis|hdfc|icici|sbi|kotak|idfc|indusind|canara|bank)\b|\s*[.,;()|:]|\s{2,}|$)`;
+const MERCHANT_END = String.raw`(?=\s+(?:on|using|via|ref|reference|for|with|from|avl|available|bal|balance|dated|date|time|card|info|txn|transaction|upi|thru|through|by|is|was|has|in|at)\b|\s*[.,;()|:]|\s{2,}|$)`;
 
 function merchantCandidate(value: string | undefined) {
   const candidate = String(value || '').replace(/\s+/g, ' ').replace(/^[\s:.-]+|[\s:.-]+$/g, '').trim();
@@ -210,8 +210,44 @@ function merchantCandidate(value: string | undefined) {
  * The merchant or person a bank alert names, as written by the bank. Falls back to a plain label for the kind of
  * transaction, never to the subject line (subjects like "Rs. 1099 debited" or "HDFC Bank Prepaid Card" are not names).
  */
+// Formats seen in real alerts (HDFC, Axis, Canara, Bank of Maharashtra). Each captures the payee as the bank wrote it.
+const DATE_AFTER = String.raw`(?=\s+on\s+\d|\s+on\s+[A-Z][a-z]{2}\b|\s+Date\b|\s+dated\b|\s+with\s+(?:UMRN|UPI)|\s*\/|\s*\(|\s*\.\s|\s*,|$)`;
+const KNOWN_FORMATS: RegExp[] = [
+  // "towards VPA x@axl (AMAR PRATAP GOND) on" / "to VPA swiggy@ybl SWIGGY LIMITED on"
+  /\b(?:towards|to|from|by)\s+VPA\s+[A-Za-z0-9._*-]+@[A-Za-z][A-Za-z0-9.]*\s*\(([^)]{2,60})\)/i,
+  // Money received: "Sender: DIVYA SONAWANE (VPA: …)" / "Remitter: …"
+  /\b(?:sender|remitter)(?:\s+name)?\s*[:-]\s*([A-Za-z][A-Za-z .&'-]{1,60}?)\s*(?:\(|\bc\.|\bVPA\b|\bUPI\b|$)/i,
+  // Axis: "Merchant Name: RELIANCE RE Axis Bank Credit Card No." / refunds: "From Merchant: SWIGGY PVT LTD FOOD1 Date"
+  /\b(?:from\s+)?merchant(?:\s+name)?\s*[:-]\s*([A-Za-z0-9][A-Za-z0-9&@.'*\/ _-]{1,60}?)(?=\s+(?:Axis|HDFC|ICICI|SBI|Kotak)\b|\s+(?:Card|Date|Time|Transaction|Amount)\b|\s{2,}|$)/i,
+  // HDFC debit card: "…Debit Card ending 1234 at PZ HDFC CC BILLPAY on 17 Dec" (card or ATM)
+  new RegExp(String.raw`\bcard\s+(?:ending|no\.?)\s*[x*]*\d+\s+at\s+(.{2,60}?)` + DATE_AFTER, 'i'),
+  // HDFC credit card / mandate: "towards OPENAI *CHATGPT SUBSCR on 15 Dec" / "towards MF Utilities India Pvt Ltd/1676… with UMRN"
+  new RegExp(String.raw`\btowards\s+(?!VPA\b)(.{2,60}?)` + DATE_AFTER, 'i'),
+  // Canara credit: "CREDITED on 30/11/26 to your account XX from NAMRATA NARE with UPI Ref"
+  /\bfrom\s+([A-Z][A-Z .&'-]{1,60}?)\s+with\s+UPI\b/,
+];
+
+/** A bank's own products: paying a card bill or topping up a prepaid card moves money, it isn't spending. */
+export function isOwnCardPayment(merchant: string) {
+  return /\bcc\s*bill\s*pay|credit\s*card\s*bill|card\s*bill\s*payment|\bcc\s+payment\b/i.test(merchant);
+}
+
 export function inferMerchant(text: string, _subject = '', type: string | null = null) {
   const clean = text.replace(/\s+/g, ' ');
+  const lowerText = clean.toLowerCase();
+  if (/\batm\s+withdrawal|\bcash\s+withdrawal|\bwithdrawn\b[^.]{0,40}\batm\b/.test(lowerText)) return 'ATM withdrawal';
+  for (const format of KNOWN_FORMATS) {
+    const found = clean.match(format)?.[1]?.trim();
+    if (!found) continue;
+    if (/prepaid\s+card/i.test(found)) return 'Prepaid card top-up';
+    if (isOwnCardPayment(found)) return 'Credit card bill payment';
+    const candidate = found.replace(/\s*[*]+\s*/g, ' ').replace(/\s+/g, ' ').trim();
+    if (candidate && !NOT_A_MERCHANT.test(candidate) && /\p{L}{2}/u.test(candidate)) return candidate;
+  }
+  // HDFC RuPay UPI: "Paid to blinkit.payu@hdfcbank Date:" — the UPI ID is all the bank gives.
+  const paidTo = clean.match(/\bpaid\s+to\s+([A-Za-z0-9._*-]+@[A-Za-z][A-Za-z0-9.]*)/i);
+  if (paidTo && normalizeMerchant(paidTo[1].replace(/^\*+/, '')).name) return paidTo[1].replace(/^\*+/, '');
+  if (/\bdividend\b/.test(lowerText) && type === 'INCOME') return 'Dividend';
   // "to VPA swiggy@ybl SWIGGY on 16-12-26" / "from VPA ravi@okaxis RAVI KUMAR on": the bank's name for the payee.
   const vpaNamed = clean.match(new RegExp(String.raw`\b(?:to|from|by)\s+VPA\s+([A-Za-z0-9._-]+@[A-Za-z][A-Za-z0-9.]*)\s+([A-Za-z][A-Za-z0-9&.' -]{1,45}?)` + MERCHANT_END, 'i'));
   if (vpaNamed) return merchantCandidate(vpaNamed[2]) || vpaNamed[1];
@@ -415,6 +451,17 @@ async function removePendingEmiConversions(env: Env, userId: string) {
   return results[1].meta?.changes ?? candidates.length;
 }
 
+async function removeReparsed(env: Env, userId: string, row: Row): Promise<'removed' | 'unchanged'> {
+  const results = await env.DB.batch([
+    env.DB.prepare("DELETE FROM transactions WHERE id = ? AND user_id = ? AND review_status = 'PENDING'").bind(row.transaction_id, userId),
+    env.DB.prepare(`UPDATE imported_messages SET confidence = 'ignored', transaction_id = NULL, sender = NULL, subject = NULL, parser_version = ?
+      WHERE id = ? AND user_id = ? AND NOT EXISTS (SELECT 1 FROM transactions t WHERE t.id = ?)`).bind(PARSER_VERSION, row.message_row_id, userId, row.transaction_id),
+    env.DB.prepare(`UPDATE accounts SET active = 0 WHERE id = ? AND user_id = ? AND type = 'email_import'
+      AND NOT EXISTS (SELECT 1 FROM transactions t WHERE t.account_id = accounts.id OR t.transfer_account_id = accounts.id)`).bind(row.account_id ?? null, userId),
+  ]);
+  return results[0].meta?.changes ? 'removed' : 'unchanged';
+}
+
 const GONE = Symbol('gone');
 
 /**
@@ -436,7 +483,7 @@ async function fetchMessages(token: string, ids: string[], markGone = false) {
 }
 
 // Bump when classification or merchant extraction changes; pending items from older versions are re-read on sync.
-const PARSER_VERSION = 3;
+const PARSER_VERSION = 4;
 
 /**
  * Re-reads one imported email. Offers and other non-transactions are removed from Review (the email is remembered as
@@ -453,18 +500,10 @@ async function reparseImportedMessage(env: Env, userId: string, row: Row, messag
   const subject = header(message.payload, 'Subject');
   const sender = header(message.payload, 'From');
   const combined = `${subject}\n${message.snippet || ''}\n${gmailBody(message.payload)}`;
-  if (!isBankSender(sender) || !isBankTransactionContent(combined, subject)) {
-    const results = await env.DB.batch([
-      env.DB.prepare("DELETE FROM transactions WHERE id = ? AND user_id = ? AND review_status = 'PENDING'").bind(row.transaction_id, userId),
-      env.DB.prepare(`UPDATE imported_messages SET confidence = 'ignored', transaction_id = NULL, sender = NULL, subject = NULL, parser_version = ?
-        WHERE id = ? AND user_id = ? AND NOT EXISTS (SELECT 1 FROM transactions t WHERE t.id = ?)`).bind(PARSER_VERSION, row.message_row_id, userId, row.transaction_id),
-      env.DB.prepare(`UPDATE accounts SET active = 0 WHERE id = ? AND user_id = ? AND type = 'email_import'
-        AND NOT EXISTS (SELECT 1 FROM transactions t WHERE t.account_id = accounts.id OR t.transfer_account_id = accounts.id)`).bind(row.account_id ?? null, userId),
-    ]);
-    return results[0].meta?.changes ? 'removed' : 'unchanged';
-  }
+  if (!isBankSender(sender) || !isBankTransactionContent(combined, subject)) return removeReparsed(env, userId, row);
   // Merchant names can't be edited in the app (only categories, notes and amounts), so the name is always the parser's.
   const raw = inferMerchant(combined, subject, row.type);
+  if (raw === 'Credit card bill payment') return removeReparsed(env, userId, row);
   const normalized = normalizeMerchant(raw);
   const name = normalized.name || raw;
   if (!name || name === row.merchant) {
@@ -555,6 +594,12 @@ export async function syncGmailV2(env: Env, user: AuthUser, accessToken?: string
     }
 
     const merchant = inferMerchant(combined, subject, type);
+    // Card purchases are imported one by one, so the card bill payment would count the same money twice.
+    if (merchant === 'Credit card bill payment') {
+      await markIgnored(env, user.id, messageId);
+      ignoredNonBank++;
+      continue;
+    }
     const occurredAt = message.internalDate
       ? new Date(Number(message.internalDate)).toISOString()
       : new Date().toISOString();

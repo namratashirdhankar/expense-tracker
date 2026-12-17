@@ -48,3 +48,11 @@ describe('category from merchant', () => {
     expect(pick('Swiggy refund', '', 'INCOME')).toBeNull();
   });
 });
+
+describe('categories for real merchants', () => {
+  it('sorts subscriptions and mutual fund mandates', () => {
+    expect(pick('OPENAI CHATGPT SUBSCR')).toBe('bills');
+    expect(pick('MF Utilities India Pvt Ltd')).toBe('inv');
+    expect(pick('Blinkit')).toBe('food');
+  });
+});
