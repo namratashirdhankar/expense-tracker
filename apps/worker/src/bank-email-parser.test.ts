@@ -86,3 +86,17 @@ describe('real alert formats (anonymised)', () => {
     expect(shown).toContain(expected.toLowerCase());
   });
 });
+
+describe('UPI IDs and PayZapp names', () => {
+  const upi = (vpa: string) => inferMerchant(`Rs.500.00 has been debited from your RuPay Credit Card (ending 1234) Paid to ${vpa} Date: 10-10-26 UPI Transaction Reference Number: 1234`, '', 'EXPENSE');
+  it('shows readable UPI IDs and labels masked or numeric ones', () => {
+    expect(normalizeMerchant(upi('blinkit.payu@hdfcbank')).name).toMatch(/blinkit/i);
+    expect(upi('***********mart@axb')).toBe('UPI payment');
+    expect(upi('q557461764@ybl')).toBe('UPI payment');
+    expect(upi('*********************2902@yesbank')).toBe('UPI payment');
+  });
+  it('drops the PayZapp prefix', () => {
+    expect(inferMerchant('Rs.1200.00 is debited from your HDFC Bank Debit Card ending 1234 at PZELECTRICITY on 17 Dec, 2026 at 10:58:39.', '', 'EXPENSE')).toBe('ELECTRICITY');
+    expect(inferMerchant('Rs.299.00 is debited from your HDFC Bank Debit Card ending 1234 at PZRECHARGE NON BBPS on 17 Dec, 2026 at 10:58:39.', '', 'EXPENSE')).toBe('RECHARGE NON BBPS');
+  });
+});

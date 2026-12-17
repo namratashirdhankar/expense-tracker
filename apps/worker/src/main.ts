@@ -228,6 +228,16 @@ const KNOWN_FORMATS: RegExp[] = [
   /\bfrom\s+([A-Z][A-Z .&'-]{1,60}?)\s+with\s+UPI\b/,
 ];
 
+/**
+ * A UPI ID worth showing: not masked by the bank ("***********mart@axb") and with a real word in it, so
+ * "blinkit.payu@hdfcbank" counts but "q557461764@ybl" or "2902@yesbank" do not (those become "UPI payment").
+ */
+function readableVpa(vpa: string) {
+  if (vpa.includes('*')) return false;
+  const name = normalizeMerchant(vpa).name;
+  return Boolean(name) && /[A-Za-z]{3,}/.test(name) && /[aeiou]/i.test(name) && !/\d/.test(vpa.split('@')[0].replace(/[._-]/g, '').slice(0, 1));
+}
+
 /** A bank's own products: paying a card bill or topping up a prepaid card moves money, it isn't spending. */
 export function isOwnCardPayment(merchant: string) {
   return /\bcc\s*bill\s*pay|credit\s*card\s*bill|card\s*bill\s*payment|\bcc\s+payment\b/i.test(merchant);
@@ -242,16 +252,17 @@ export function inferMerchant(text: string, _subject = '', type: string | null =
     if (!found) continue;
     if (/prepaid\s+card/i.test(found)) return 'Prepaid card top-up';
     if (isOwnCardPayment(found)) return 'Credit card bill payment';
-    const candidate = found.replace(/\s*[*]+\s*/g, ' ').replace(/\s+/g, ' ').trim();
+    // PayZapp payments arrive as "PZ ELECTRICITY", "PZRECHARGE NON BBPS".
+    const candidate = found.replace(/\s*[*]+\s*/g, ' ').replace(/^PZ\s*(?=[A-Z]{3})/, '').replace(/\s+/g, ' ').trim();
     if (candidate && !NOT_A_MERCHANT.test(candidate) && /\p{L}{2}/u.test(candidate)) return candidate;
   }
   // HDFC RuPay UPI: "Paid to blinkit.payu@hdfcbank Date:" — the UPI ID is all the bank gives.
   const paidTo = clean.match(/\bpaid\s+to\s+([A-Za-z0-9._*-]+@[A-Za-z][A-Za-z0-9.]*)/i);
-  if (paidTo && normalizeMerchant(paidTo[1].replace(/^\*+/, '')).name) return paidTo[1].replace(/^\*+/, '');
+  if (paidTo && readableVpa(paidTo[1])) return paidTo[1];
   if (/\bdividend\b/.test(lowerText) && type === 'INCOME') return 'Dividend';
   // "to VPA swiggy@ybl SWIGGY on 16-12-26" / "from VPA ravi@okaxis RAVI KUMAR on": the bank's name for the payee.
   const vpaNamed = clean.match(new RegExp(String.raw`\b(?:to|from|by)\s+VPA\s+([A-Za-z0-9._-]+@[A-Za-z][A-Za-z0-9.]*)\s+([A-Za-z][A-Za-z0-9&.' -]{1,45}?)` + MERCHANT_END, 'i'));
-  if (vpaNamed) return merchantCandidate(vpaNamed[2]) || vpaNamed[1];
+  if (vpaNamed) { const named = merchantCandidate(vpaNamed[2]); if (named) return named; if (readableVpa(vpaNamed[1])) return vpaNamed[1]; }
   const labelled = clean.match(new RegExp(String.raw`\b(?:merchant(?:\s+name)?|payee(?:\s+name)?|beneficiary(?:\s+name)?|remitter(?:\s+name)?|sender(?:\s+name)?)\s*[:=-]\s*([A-Za-z0-9][A-Za-z0-9&@.' /_-]{1,45}?)` + MERCHANT_END, 'i'));
   const fromLabel = merchantCandidate(labelled?.[1]);
   if (fromLabel) return fromLabel;
@@ -263,7 +274,7 @@ export function inferMerchant(text: string, _subject = '', type: string | null =
     if (candidate) return candidate;
   }
   const vpa = clean.match(/\b(?:VPA|UPI\s*ID)\s*[:.-]?\s*([A-Za-z0-9._-]+@[A-Za-z][A-Za-z0-9.]*)/i);
-  if (vpa) return vpa[1];
+  if (vpa && readableVpa(vpa[1])) return vpa[1];
   const lower = clean.toLowerCase();
   if (/\batm\b|cash\s+withdrawal/.test(lower)) return 'ATM withdrawal';
   if (type === 'INCOME') return /salary/.test(lower) ? 'Salary' : /refund|reversal/.test(lower) ? 'Refund' : 'Money received';
@@ -484,7 +495,7 @@ async function fetchMessages(token: string, ids: string[], markGone = false) {
 }
 
 // Bump when classification or merchant extraction changes; pending items from older versions are re-read on sync.
-const PARSER_VERSION = 4;
+const PARSER_VERSION = 5;
 
 /**
  * Re-reads one imported email. Offers and other non-transactions are removed from Review (the email is remembered as
