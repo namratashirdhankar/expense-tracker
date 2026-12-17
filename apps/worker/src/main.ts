@@ -675,7 +675,7 @@ export async function syncGmailV2(env: Env, user: AuthUser, accessToken?: string
 
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), {
   status,
-  headers: { 'content-type': 'application/json; charset=utf-8' },
+  headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
 });
 
 export default {
@@ -689,7 +689,39 @@ export default {
         return json(await syncGmailV2(env, user));
       } catch (error) {
         console.error('Gmail sync failed', error);
-        return json({ error: error instanceof Error ? error.message : 'Gmail sync failed' }, 500);
+        const message = error instanceof Error ? error.message : 'Gmail sync failed';
+        // Gmail allows a limited number of reads per minute; several syncs in a row can hit it.
+        if (/quota|rate limit|too many requests/i.test(message)) {
+          return json({ error: 'Gmail needs a short break — wait a minute, then tap Sync again.' }, 429);
+        }
+        return json({ error: message }, 500);
+      }
+    }
+
+    // The original bank email behind an imported transaction, for the signed-in owner only: lets them check a doubtful
+    // Review item. Text only (no HTML, attachments or other headers), capped in length.
+    const emailMatch = url.pathname.match(/^\/transactions\/([^/]+)\/email$/);
+    if (request.method === 'GET' && emailMatch) {
+      try {
+        const user = await currentUser(request, env);
+        if (!user) return json({ error: 'Authentication required' }, 401);
+        const row = await env.DB.prepare(`
+          SELECT im.provider_message_id FROM imported_messages im JOIN transactions t ON t.id = im.transaction_id AND t.user_id = im.user_id
+          WHERE t.id = ? AND t.user_id = ? AND im.provider = 'gmail' LIMIT 1
+        `).bind(decodeURIComponent(emailMatch[1]), user.id).first<Row>();
+        if (!row) return json({ error: 'No email for this transaction' }, 404);
+        const token = await getFreshAccessToken(env, user.id);
+        const response = await fetch(`https://gmail.googleapis.com/gmail/v1/users/me/messages/${row.provider_message_id}?format=full`, { headers: { authorization: `Bearer ${token}` } });
+        if (!response.ok) return json({ error: response.status === 404 ? 'The email is no longer in Gmail' : 'Could not read the email' }, response.status === 404 ? 404 : 502);
+        const message: any = await response.json();
+        const text = gmailBody(message.payload).replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim().slice(0, 4000);
+        return json({
+          subject: header(message.payload, 'Subject'), from: header(message.payload, 'From'),
+          date: message.internalDate ? new Date(Number(message.internalDate)).toISOString() : null, text,
+        }, 200);
+      } catch (error) {
+        console.error('Email preview failed', error);
+        return json({ error: error instanceof Error ? error.message : 'Could not read the email' }, 500);
       }
     }
 

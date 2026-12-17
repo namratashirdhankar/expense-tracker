@@ -239,3 +239,19 @@ describe('EMI conversions', () => {
     expect(result).toMatchObject({ imported: 15, repaired: 10, more: true, checked: 25 });
   });
 });
+
+describe('original email preview', () => {
+  it('requires a session and only finds the owner\'s imported transactions', async () => {
+    const { default: app } = await import('./app-main');
+    sqlite.exec(`
+      INSERT INTO users (id,name,email) VALUES ('u2','Two','u2@example.com');
+      INSERT INTO sessions (id,user_id,expires_at) VALUES ('s1','u1','2099-01-01T00:00:00Z'),('s2','u2','2099-01-01T00:00:00Z');
+      INSERT INTO transactions (id,user_id,amount,currency,type,review_status,description,occurred_at,created_at,updated_at) VALUES ('t1','u1',5,'INR','EXPENSE','PENDING','x','2026-12-01','2026-12-01','2026-12-01');
+      INSERT INTO imported_messages (id,user_id,provider,provider_message_id,confidence,transaction_id) VALUES ('m1','u1','gmail','g1','high','t1');
+    `);
+    const env = { DB: d1(sqlite) } as any;
+    const get = (cookie?: string) => app.fetch(new Request('https://app.example/transactions/t1/email', { headers: cookie ? { cookie } : {} }), env);
+    expect((await get()).status).toBe(401);
+    expect((await get('ep_session=s2')).status).toBe(404);
+  });
+});
