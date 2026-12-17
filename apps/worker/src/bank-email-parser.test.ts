@@ -50,6 +50,13 @@ describe('merchant names', () => {
       expect(merchant).not.toMatch(/^(rs|inr|₹)|\d{3,}|hdfc bank|prepaid card|credit card|a\/c|account/i);
     }
   });
+  it('rejects bank and card names seen in live imports', () => {
+    const odd = [
+      { subject: 'Debit alert', body: 'Rs.500.00 has been debited from your account with Bank of Maharashtra on 12-12-26 towards HDFC BANK PREPAID CARD.', type: 'EXPENSE' },
+      { subject: 'Rs. 1999 debited', body: 'Rs. 1999 has been debited from your HDFC Bank account XX1234 by HDFC Bank on 12-12-26.', type: 'EXPENSE' },
+    ];
+    for (const mail of odd) expect(name(mail)).not.toMatch(/bank|prepaid|^rs/i);
+  });
   it('falls back to a plain label for the kind of transaction', () => {
     expect(name(alerts.atm)).toBe('ATM withdrawal');
     expect(name(alerts.bareSubject)).toBe('Card payment');

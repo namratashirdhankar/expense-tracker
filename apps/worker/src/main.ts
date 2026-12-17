@@ -197,8 +197,8 @@ export function isBankTransactionContent(text: string, subject = '') {
 }
 
 // Words that show a captured phrase is the customer's own account, card or bank rather than the merchant.
-const NOT_A_MERCHANT = /^(?:your|you|the|a|an|my|our|this|that|it|xx|ending|rs|inr|a\/c|ac|acct|account|card|bank|debit|credit|mobile|net|internet|beneficiary|customer|cust|vpa|upi|atm|linked)\b|\b(?:a\/c|account|acct|card\s+(?:no|number|ending)|ending\s+(?:with|in)|xx\d|\*\*\d|bank\s+(?:card|account|a\/c)|customer\s+care|net\s*banking|mobile\s+banking)\b/i;
-const MERCHANT_END = String.raw`(?=\s+(?:on|using|via|ref|reference|for|with|from|avl|available|bal|balance|dated|date|time|card|info|txn|transaction|upi|thru|through|by|is|was|has|in|at)\b|\s*[.,;()|:]|\s{2,}|$)`;
+const NOT_A_MERCHANT = /^(?:your|you|the|a|an|my|our|this|that|it|xx|ending|rs|inr|a\/c|ac|acct|account|card|bank|debit|credit|mobile|net|internet|beneficiary|customer|cust|vpa|upi|atm|linked|with|of|for|on|in|by|from|to)\b|\bbank\b|\b(?:prepaid|credit|debit|forex)\s+card\b|\b(?:a\/c|account|acct|card\s+(?:no|number|ending)|ending\s+(?:with|in)|xx\d|\*\*\d|bank\s+(?:card|account|a\/c)|customer\s+care|net\s*banking|mobile\s+banking)\b/i;
+const MERCHANT_END = String.raw`(?=\s+(?:on|using|via|ref|reference|for|with|from|avl|available|bal|balance|dated|date|time|card|info|txn|transaction|upi|thru|through|by|is|was|has|in|at|axis|hdfc|icici|sbi|kotak|idfc|indusind|canara|bank)\b|\s*[.,;()|:]|\s{2,}|$)`;
 
 function merchantCandidate(value: string | undefined) {
   const candidate = String(value || '').replace(/\s+/g, ' ').replace(/^[\s:.-]+|[\s:.-]+$/g, '').trim();
@@ -415,23 +415,41 @@ async function removePendingEmiConversions(env: Env, userId: string) {
   return results[1].meta?.changes ?? candidates.length;
 }
 
+const GONE = Symbol('gone');
+
+/**
+ * Reads Gmail messages six at a time (Workers allow six open connections per request), keyed by id. A failed read is
+ * left out so it is retried next sync; with markGone, a deleted message (404) maps to GONE.
+ */
+async function fetchMessages(token: string, ids: string[], markGone = false) {
+  const result = new Map<string, any>();
+  for (let i = 0; i < ids.length; i += 6) {
+    await Promise.all(ids.slice(i, i + 6).map(async id => {
+      try {
+        const response = await fetch(`https://gmail.googleapis.com/gmail/v1/users/me/messages/${id}?format=full`, { headers: { authorization: `Bearer ${token}` } });
+        if (response.ok) result.set(id, await response.json());
+        else if (markGone && response.status === 404) result.set(id, GONE);
+      } catch { /* retried on the next sync */ }
+    }));
+  }
+  return result;
+}
+
 // Bump when classification or merchant extraction changes; pending items from older versions are re-read on sync.
-const PARSER_VERSION = 2;
+const PARSER_VERSION = 3;
 
 /**
  * Re-reads one imported email. Offers and other non-transactions are removed from Review (the email is remembered as
  * ignored so it is never imported again); otherwise a merchant name the user has not edited is replaced with the
  * newer parser's. Only PENDING transactions are touched.
  */
-async function reparseImportedMessage(env: Env, userId: string, token: string, row: Row): Promise<'removed' | 'renamed' | 'unchanged' | 'skipped'> {
-  const response = await fetch(`https://gmail.googleapis.com/gmail/v1/users/me/messages/${row.provider_message_id}?format=full`, { headers: { authorization: `Bearer ${token}` } });
+async function reparseImportedMessage(env: Env, userId: string, row: Row, message: any): Promise<'removed' | 'renamed' | 'unchanged' | 'skipped'> {
   const markDone = env.DB.prepare('UPDATE imported_messages SET parser_version = ? WHERE id = ? AND user_id = ?').bind(PARSER_VERSION, row.message_row_id, userId);
-  if (!response.ok) {
+  if (!message || message === GONE) {
     // A deleted email can't be re-read; keep the item as it is. Other failures are retried on the next sync.
-    if (response.status === 404) await markDone.run();
+    if (message === GONE) await markDone.run();
     return 'skipped';
   }
-  const message: any = await response.json();
   const subject = header(message.payload, 'Subject');
   const sender = header(message.payload, 'From');
   const combined = `${subject}\n${message.snippet || ''}\n${gmailBody(message.payload)}`;
@@ -445,11 +463,11 @@ async function reparseImportedMessage(env: Env, userId: string, token: string, r
     ]);
     return results[0].meta?.changes ? 'removed' : 'unchanged';
   }
-  const userEdited = row.merchant !== row.merchant_raw && row.merchant !== normalizeMerchant(row.merchant_raw).name;
+  // Merchant names can't be edited in the app (only categories, notes and amounts), so the name is always the parser's.
   const raw = inferMerchant(combined, subject, row.type);
   const normalized = normalizeMerchant(raw);
   const name = normalized.name || raw;
-  if (userEdited || !name || name === row.merchant) {
+  if (!name || name === row.merchant) {
     await markDone.run();
     return 'unchanged';
   }
@@ -486,40 +504,30 @@ export async function syncGmailV2(env: Env, user: AuthUser, accessToken?: string
   `).bind(user.id, PARSER_VERSION).first<Row>();
   const newEmailBudget = Number(staleWaiting?.n || 0) > 0 ? 15 : MAX_MESSAGE_FETCHES;
 
+  // One query for what is already known about every candidate, instead of one per email.
+  const known = new Map((await env.DB.prepare(`
+    SELECT provider_message_id, id, transaction_id, confidence FROM imported_messages
+    WHERE user_id = ? AND provider = 'gmail' AND provider_message_id IN (SELECT value FROM json_each(?))
+  `).bind(user.id, JSON.stringify(messageIds)).all<Row>()).results.map(row => [row.provider_message_id, row]));
+  const toRead: string[] = [];
   for (const messageId of messageIds) {
-    const existingMessage = await env.DB.prepare(`
-      SELECT id, transaction_id, confidence
-      FROM imported_messages
-      WHERE user_id = ? AND provider = 'gmail' AND provider_message_id = ?
-    `).bind(user.id, messageId).first<Row>();
-
-    if (existingMessage?.transaction_id) {
-      alreadyImported++;
-      continue;
-    }
-    if (existingMessage?.confidence === 'duplicate') {
-      duplicates++;
-      continue;
-    }
+    const existingMessage = known.get(messageId);
+    if (existingMessage?.transaction_id) { alreadyImported++; continue; }
+    if (existingMessage?.confidence === 'duplicate') { duplicates++; continue; }
     // Already checked and skipped (not a bank transaction, or no amount found): don't spend the fetch budget again,
     // otherwise the same skipped emails use up every sync and older bank alerts are never reached.
-    if (existingMessage?.confidence === 'ignored') {
-      ignoredNonBank++;
-      continue;
-    }
-    if (existingMessage?.confidence === 'low') {
-      unparsed++;
-      continue;
-    }
-    if (gmailFetches >= newEmailBudget) { more = true; break; }
+    if (existingMessage?.confidence === 'ignored') { ignoredNonBank++; continue; }
+    if (existingMessage?.confidence === 'low') { unparsed++; continue; }
+    if (toRead.length >= newEmailBudget) { more = true; break; }
+    toRead.push(messageId);
+  }
+  gmailFetches += toRead.length;
+  const messages = await fetchMessages(token, toRead);
 
-    gmailFetches++;
-    const response = await fetch(
-      `https://gmail.googleapis.com/gmail/v1/users/me/messages/${messageId}?format=full`,
-      { headers: { authorization: `Bearer ${token}` } },
-    );
-    const message: any = await response.json();
-    if (!response.ok) {
+  for (const messageId of toRead) {
+    const existingMessage = known.get(messageId);
+    const message: any = messages.get(messageId);
+    if (!message) {
       unparsed++;
       continue;
     }
@@ -635,9 +643,11 @@ export async function syncGmailV2(env: Env, user: AuthUser, accessToken?: string
       ORDER BY t.occurred_at DESC LIMIT ?
     `).bind(user.id, PARSER_VERSION, budget + 1).all<Row>()).results;
     if (stale.length > budget) more = true;
-    for (const row of stale.slice(0, Math.max(0, budget))) {
-      gmailFetches++;
-      const outcome = await reparseImportedMessage(env, user.id, token, row);
+    const batch = stale.slice(0, Math.max(0, budget));
+    gmailFetches += batch.length;
+    const fetched = await fetchMessages(token, batch.map(row => row.provider_message_id), true);
+    for (const row of batch) {
+      const outcome = await reparseImportedMessage(env, user.id, row, fetched.get(row.provider_message_id));
       if (outcome === 'removed') removedNonTransactions++;
       if (outcome === 'renamed') repaired++;
     }

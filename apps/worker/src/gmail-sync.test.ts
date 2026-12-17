@@ -107,7 +107,7 @@ describe('bank senders only', () => {
 });
 
 describe('re-reading Review items from the older parser', () => {
-  it('removes offers, renames unedited items, and leaves approved or edited ones alone', async () => {
+  it('removes offers, renames pending items, and leaves approved ones alone', async () => {
     sqlite.exec(`
       INSERT INTO accounts (id,user_id,name,type,active) VALUES ('a-hdfc','u1','HDFC alerts','email_import',1);
       INSERT INTO transactions (id,user_id,amount,currency,type,review_status,description,merchant,merchant_raw,occurred_at,account_id,created_at,updated_at) VALUES
@@ -131,12 +131,12 @@ describe('re-reading Review items from the older parser', () => {
     fakeGmail(mails);
     const env = { DB: d1(sqlite) } as any;
     const first = await syncGmailV2(env, user, 'token');
-    expect(first).toMatchObject({ imported: 0, removedNonTransactions: 1, repaired: 1, more: false });
+    expect(first).toMatchObject({ imported: 0, removedNonTransactions: 1, repaired: 2, more: false });
 
     const rows = Object.fromEntries((sqlite.prepare('SELECT id, merchant, review_status FROM transactions').all() as any[]).map(r => [r.id, r]));
     expect(rows['t-emi']).toBeUndefined();
     expect(rows['t-junk'].merchant).toMatch(/amazon/i);
-    expect(rows['t-edited'].merchant).toBe('Chai with team');
+    expect(rows['t-edited'].merchant).toMatch(/chai point/i);
     expect(rows['t-approved'].merchant).toBe('SmartEMI');
     expect(sqlite.prepare("SELECT confidence, transaction_id, sender FROM imported_messages WHERE id = 'm-emi'").get()).toEqual({ confidence: 'ignored', transaction_id: null, sender: null });
     expect(fetched).not.toContain('g-approved');
@@ -203,7 +203,7 @@ describe('EMI conversions', () => {
         ('t-emi-approved','u1',999,'INR','EXPENSE','APPROVED','SmartEMI','SmartEMI','SmartEMI','2026-12-10T00:00:00Z','2026-12-10','2026-12-10');
       INSERT INTO imported_messages (id,user_id,provider,provider_message_id,sender,subject,confidence,transaction_id,parser_version) VALUES
         ('m-emi','u1','gmail','g-emi','HDFC <alerts@hdfcbank.bank.in>','Card xx6683 Update: SmartEMI is now active','high','t-emi',1),
-        ('m-ok','u1','gmail','g-ok','HDFC <alerts@hdfcbank.bank.in>','UPI txn','high','t-ok',2),
+        ('m-ok','u1','gmail','g-ok','HDFC <alerts@hdfcbank.bank.in>','UPI txn','high','t-ok',99),
         ('m-emi-approved','u1','gmail','g-emi-approved','HDFC <alerts@hdfcbank.bank.in>','SmartEMI','high','t-emi-approved',1);
     `);
     const emi: Mail = { id: 'g-emi', from: 'HDFC <alerts@hdfcbank.bank.in>', subject: 'Card xx6683 Update: SmartEMI is now active', body: 'Rs.10,544 has been converted into SmartEMI.' };
