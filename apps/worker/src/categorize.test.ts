@@ -35,7 +35,7 @@ describe('category from merchant', () => {
   it('leaves unknown merchants, people and missing categories uncategorized', () => {
     expect(pick('Ravi Kumar', 'ravi.kumar@okaxis')).toBeNull();
     expect(pick('UPI payment')).toBeNull();
-    expect(pick('Netflix')).toBeNull(); // no Entertainment/Subscriptions category
+    expect(pick('Netflix')).toBe('bills'); // no Subscriptions/Entertainment category, so Bills
   });
   it('does not misread lookalike words', () => {
     expect(merchantGroup('Public Library', '', 'EXPENSE')).toBe(null);
