@@ -203,3 +203,8 @@
 .review-list > .review-card { min-width:0; max-width:100%; }
 .review-tag-panel, .review-category-chips { min-width:0; max-width:100%; }
 .category-remove { margin-top:4px; }
+
+.review-email { margin:6px 0 2px; min-width:0; }
+.review-email-body { margin-top:6px; padding:10px 12px; border:1px solid #eadfce; border-radius:12px; background:#fffdf8; display:grid; gap:4px; min-width:0; }
+.review-email-body small { color:#65746d; overflow-wrap:anywhere; }
+.review-email-body pre { margin:4px 0 0; white-space:pre-wrap; overflow-wrap:anywhere; font:inherit; font-size:13px; line-height:1.5; max-height:260px; overflow:auto; }
