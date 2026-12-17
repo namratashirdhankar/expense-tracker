@@ -67,6 +67,7 @@ async function getFreshAccessToken(env: Env, userId: string) {
   const refreshToken = await decryptSecret(env, auth.refresh_token_ciphertext, auth.refresh_token_iv);
   const response = await fetch('https://oauth2.googleapis.com/token', {
     method: 'POST',
+    signal: AbortSignal.timeout(15000),
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({
       client_id: env.GOOGLE_CLIENT_ID,
@@ -345,7 +346,7 @@ async function listCandidateMessageIds(token: string) {
     url.searchParams.set('q', query);
     if (pageToken) url.searchParams.set('pageToken', pageToken);
 
-    const response = await fetch(url.toString(), { headers: { authorization: `Bearer ${token}` } });
+    const response = await fetch(url.toString(), { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(15000) });
     const body: any = await response.json();
     if (!response.ok) throw new Error(body.error?.message || 'Unable to read Gmail');
 
@@ -473,7 +474,7 @@ async function fetchMessages(token: string, ids: string[], markGone = false) {
   for (let i = 0; i < ids.length; i += 6) {
     await Promise.all(ids.slice(i, i + 6).map(async id => {
       try {
-        const response = await fetch(`https://gmail.googleapis.com/gmail/v1/users/me/messages/${id}?format=full`, { headers: { authorization: `Bearer ${token}` } });
+        const response = await fetch(`https://gmail.googleapis.com/gmail/v1/users/me/messages/${id}?format=full`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(15000) });
         if (response.ok) result.set(id, await response.json());
         else if (markGone && response.status === 404) result.set(id, GONE);
       } catch { /* retried on the next sync */ }
@@ -756,7 +757,7 @@ export default {
         `).bind(decodeURIComponent(emailMatch[1]), user.id).first<Row>();
         if (!row) return json({ error: 'No email for this transaction' }, 404);
         const token = await getFreshAccessToken(env, user.id);
-        const response = await fetch(`https://gmail.googleapis.com/gmail/v1/users/me/messages/${row.provider_message_id}?format=full`, { headers: { authorization: `Bearer ${token}` } });
+        const response = await fetch(`https://gmail.googleapis.com/gmail/v1/users/me/messages/${row.provider_message_id}?format=full`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(15000) });
         if (!response.ok) return json({ error: response.status === 404 ? 'The email is no longer in Gmail' : 'Could not read the email' }, response.status === 404 ? 404 : 502);
         const message: any = await response.json();
         const text = gmailBody(message.payload).replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim().slice(0, 4000);
