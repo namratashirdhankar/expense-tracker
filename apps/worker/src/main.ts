@@ -204,6 +204,7 @@ const MERCHANT_END = String.raw`(?=\s+(?:on|using|via|ref|reference|for|with|fro
 function merchantCandidate(value: string | undefined) {
   const candidate = String(value || '').replace(/\s+/g, ' ').replace(/^[\s:.-]+|[\s:.-]+$/g, '').trim();
   if (candidate.length < 2 || !/\p{L}{2}/u.test(candidate) || /^\d/.test(candidate) || NOT_A_MERCHANT.test(candidate)) return '';
+  if (candidate.includes('@') && !readableVpa(candidate)) return '';
   return candidate;
 }
 
