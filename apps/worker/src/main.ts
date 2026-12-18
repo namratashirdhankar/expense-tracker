@@ -236,12 +236,12 @@ const KNOWN_FORMATS: RegExp[] = [
  * "blinkit.payu@hdfcbank" counts but "q557461764@ybl" or "2902@yesbank" do not (those become "UPI payment").
  */
 function readableVpa(vpa: string) {
-  if (vpa.includes('*')) return false;
+  if (vpa.includes('*') || /^(?:paytmqr|bharatpe|q\d|upiqr|qr)/i.test(vpa)) return false;
   const name = normalizeMerchant(vpa).name;
   return Boolean(name) && /[A-Za-z]{3,}/.test(name) && /[aeiou]/i.test(name) && !/\d/.test(vpa.split('@')[0].replace(/[._-]/g, '').slice(0, 1));
 }
 
-const ALERT_WORDING = /\b(?:you|your|report|transaction|txn|alert|check|details|inform|manage|mandates?|block|reissue|call|sms|click|visit|login|log\s+in|dear|customer)\b/i;
+const ALERT_WORDING = /\b(?:you|your|report|transaction|txn|alert|check|details|inform|manage|mandates?|reportfraud|fraud|block|reissue|call|sms|click|visit|login|log\s+in|dear|customer)\b/i;
 // Labels the parser makes up when the bank names no payee; shown as they are, never run through normalizeMerchant.
 export const MERCHANT_LABELS = new Set(['UPI payment', 'Card payment', 'Bank transfer', 'Bank transaction', 'ATM withdrawal', 'Money received', 'Refund', 'Salary', 'Dividend', 'Prepaid card top-up', 'Credit card bill payment']);
 const displayName = (raw: string) => MERCHANT_LABELS.has(raw) ? raw : (normalizeMerchant(raw).name || raw);
@@ -505,7 +505,7 @@ async function fetchMessages(token: string, ids: string[], markGone = false) {
 }
 
 // Bump when classification or merchant extraction changes; pending items from older versions are re-read on sync.
-const PARSER_VERSION = 7;
+const PARSER_VERSION = 8;
 
 /**
  * Re-reads one imported email. Offers and other non-transactions are removed from Review (the email is remembered as

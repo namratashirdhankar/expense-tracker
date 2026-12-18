@@ -127,3 +127,10 @@ describe('labels', () => {
     expect(normalizeMerchant('UPI payment').name).not.toBe('UPI payment'); // why labels skip normalizeMerchant
   });
 });
+
+describe('shop QR codes and fraud help-lines', () => {
+  it('labels QR-code UPI IDs and skips report-fraud text', () => {
+    expect(inferMerchant('Rs.120.00 has been debited from account 1234 to VPA paytmqr6uv84j@paytm on 01-12-26.', '', 'EXPENSE')).toBe('UPI payment');
+    expect(inferMerchant('Rs.120.00 debited from account 1234 on 01-12-26. Not you? Report to reportfraud@bank.example', '', 'EXPENSE')).not.toMatch(/fraud/i);
+  });
+});
