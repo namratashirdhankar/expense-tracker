@@ -206,7 +206,7 @@ function merchantCandidate(value: string | undefined) {
   if (candidate.length < 2 || !/\p{L}{2}/u.test(candidate) || /^\d/.test(candidate) || NOT_A_MERCHANT.test(candidate)) return '';
   if (candidate.includes('@') && !readableVpa(candidate)) return '';
   // Sentence fragments from the alert's own wording ("help you quickly check a recent", "manage your e-Mandates").
-  if (/\b(?:you|your|report|transaction|txn|alert|check|details|inform|manage|mandates?)\b/i.test(candidate)) return '';
+  if (ALERT_WORDING.test(candidate)) return '';
   return candidate;
 }
 
@@ -241,6 +241,11 @@ function readableVpa(vpa: string) {
   return Boolean(name) && /[A-Za-z]{3,}/.test(name) && /[aeiou]/i.test(name) && !/\d/.test(vpa.split('@')[0].replace(/[._-]/g, '').slice(0, 1));
 }
 
+const ALERT_WORDING = /\b(?:you|your|report|transaction|txn|alert|check|details|inform|manage|mandates?|block|reissue|call|sms|click|visit|login|log\s+in|dear|customer)\b/i;
+// Labels the parser makes up when the bank names no payee; shown as they are, never run through normalizeMerchant.
+export const MERCHANT_LABELS = new Set(['UPI payment', 'Card payment', 'Bank transfer', 'Bank transaction', 'ATM withdrawal', 'Money received', 'Refund', 'Salary', 'Dividend', 'Prepaid card top-up', 'Credit card bill payment']);
+const displayName = (raw: string) => MERCHANT_LABELS.has(raw) ? raw : (normalizeMerchant(raw).name || raw);
+
 /** A bank's own products: paying a card bill or topping up a prepaid card moves money, it isn't spending. */
 export function isOwnCardPayment(merchant: string) {
   return /\bcc\s*bill\s*pay|credit\s*card\s*bill|card\s*bill\s*payment|\bcc\s+payment\b/i.test(merchant);
@@ -259,7 +264,7 @@ export function inferMerchant(text: string, subject = '', type: string | null = 
     if (isOwnCardPayment(found)) return 'Credit card bill payment';
     // PayZapp payments arrive as "PZ ELECTRICITY", "PZRECHARGE NON BBPS".
     const candidate = found.replace(/\s*[*]+\s*/g, ' ').replace(/^PZ\s*(?=[A-Z]{3})/, '').replace(/\s+/g, ' ').trim();
-    if (candidate && !NOT_A_MERCHANT.test(candidate) && /\p{L}{2}/u.test(candidate)) return candidate;
+    if (candidate && !NOT_A_MERCHANT.test(candidate.replace(/^the\s+/i, '')) && !ALERT_WORDING.test(candidate) && /\p{L}{2}/u.test(candidate)) return candidate;
   }
   // HDFC RuPay UPI: "Paid to blinkit.payu@hdfcbank Date:" — the UPI ID is all the bank gives.
   const paidTo = clean.match(/\bpaid\s+to\s+([A-Za-z0-9._*-]+@[A-Za-z][A-Za-z0-9.]*)/i);
@@ -274,7 +279,7 @@ export function inferMerchant(text: string, subject = '', type: string | null = 
   // Segmented narrations like UPI/P2M/412345678901/ZOMATO or UPI-ZOMATO LTD-zomato@hdfcbank; normalizeMerchant splits them.
   const narration = clean.match(/\b(?:UPI|IMPS|NEFT|RTGS|POS|ACH|NACH)[\/-][A-Za-z0-9@&.'\/_-]{3,90}?[\/-][A-Za-z][A-Za-z0-9@&._-]*(?: [A-Z0-9&.]+\b)*/);
   if (narration && normalizeMerchant(narration[0]).name) return narration[0].trim();
-  for (const match of clean.matchAll(new RegExp(String.raw`\b(?:at|to|towards|paid\s+to|sent\s+to|transferred\s+to|from|by)\s*[:.-]?\s*([A-Za-z0-9][A-Za-z0-9&@.' /_*-]{1,45}?)` + MERCHANT_END, 'gi'))) {
+  for (const match of clean.matchAll(new RegExp(String.raw`\b(?:at|to|towards|paid\s+to|sent\s+to|transferred\s+to|from|by)(?:\s*[:.-]\s*|\s+)([A-Za-z0-9][A-Za-z0-9&@.' /_*-]{1,45}?)` + MERCHANT_END, 'gi'))) {
     const candidate = merchantCandidate(match[1]);
     if (candidate) return candidate;
   }
@@ -500,7 +505,7 @@ async function fetchMessages(token: string, ids: string[], markGone = false) {
 }
 
 // Bump when classification or merchant extraction changes; pending items from older versions are re-read on sync.
-const PARSER_VERSION = 6;
+const PARSER_VERSION = 7;
 
 /**
  * Re-reads one imported email. Offers and other non-transactions are removed from Review (the email is remembered as
@@ -522,7 +527,7 @@ async function reparseImportedMessage(env: Env, userId: string, row: Row, messag
   const raw = inferMerchant(combined, subject, row.type);
   if (raw === 'Credit card bill payment') return removeReparsed(env, userId, row);
   const normalized = normalizeMerchant(raw);
-  const name = normalized.name || raw;
+  const name = displayName(raw);
   if (!name || name === row.merchant) {
     await markDone.run();
     return 'unchanged';
@@ -652,7 +657,7 @@ export async function syncGmailV2(env: Env, user: AuthUser, accessToken?: string
         account_id, note, created_at, updated_at
       ) VALUES (?, ?, ?, 'INR', ?, 'PENDING', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).bind(
-      txId, user.id, amount, type, subject || merchant, normalized.name || merchant, merchant, normalized.key, occurredAt,
+      txId, user.id, amount, type, subject || merchant, displayName(merchant), merchant, normalized.key, occurredAt,
       category?.id || null, rule?.subcategoryId || null, rule ? 'rule' : null,
       accountId, 'Imported from bank email', now, now,
     );

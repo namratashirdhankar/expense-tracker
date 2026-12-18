@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { inferMerchant, isBankTransactionContent } from './main';
+import { MERCHANT_LABELS, inferMerchant, isBankTransactionContent } from './main';
 import { normalizeMerchant } from './merchant';
 
 // Real-world shaped Indian bank emails. Offers and statements come from the same bank addresses as real alerts.
@@ -111,5 +111,19 @@ describe('alert wording is never a name', () => {
   it('does not use the subject as the payee', () => {
     const subject = 'UPI/IMPS/MB Transaction Alert';
     expect(inferMerchant(`${subject}\nAn amount of INR 500.00 has been DEBITED on 30/11/26 from your account XX1234.`, subject, 'EXPENSE')).not.toMatch(/imps|mb/i);
+  });
+});
+
+describe('whole words only', () => {
+  it('reads "towards THE …" and never splits words like total or towards', () => {
+    expect(inferMerchant('Rs. 1450.00 has been debited from your HDFC Bank Credit Card ending 1234 towards THE DRIZZLE RESTO BAR on 12 Oct, 2026 at 21:01:56 .', '', 'EXPENSE')).toBe('THE DRIZZLE RESTO BAR');
+    expect(inferMerchant('An amount of INR 500.00 has been DEBITED on 30/11/26. Total Available Balance INR 1,000. Dear Customer, call to Block/Reissue your card.', '', 'EXPENSE')).not.toMatch(/tal|dear|block/i);
+  });
+});
+
+describe('labels', () => {
+  it('keeps UPI payment as written', () => {
+    expect(MERCHANT_LABELS.has('UPI payment')).toBe(true);
+    expect(normalizeMerchant('UPI payment').name).not.toBe('UPI payment'); // why labels skip normalizeMerchant
   });
 });
