@@ -205,6 +205,8 @@ function merchantCandidate(value: string | undefined) {
   const candidate = String(value || '').replace(/\s+/g, ' ').replace(/^[\s:.-]+|[\s:.-]+$/g, '').trim();
   if (candidate.length < 2 || !/\p{L}{2}/u.test(candidate) || /^\d/.test(candidate) || NOT_A_MERCHANT.test(candidate)) return '';
   if (candidate.includes('@') && !readableVpa(candidate)) return '';
+  // Sentence fragments from the alert's own wording ("help you quickly check a recent", "manage your e-Mandates").
+  if (/\b(?:you|your|report|transaction|txn|alert|check|details|inform|manage|mandates?)\b/i.test(candidate)) return '';
   return candidate;
 }
 
@@ -244,8 +246,10 @@ export function isOwnCardPayment(merchant: string) {
   return /\bcc\s*bill\s*pay|credit\s*card\s*bill|card\s*bill\s*payment|\bcc\s+payment\b/i.test(merchant);
 }
 
-export function inferMerchant(text: string, _subject = '', type: string | null = null) {
-  const clean = text.replace(/\s+/g, ' ');
+export function inferMerchant(text: string, subject = '', type: string | null = null) {
+  // The subject ("UPI/IMPS/MB Transaction Alert", "❗ You have done a UPI txn") is never the payee.
+  const body = subject && text.startsWith(subject) ? text.slice(subject.length) : text;
+  const clean = body.replace(/\s+/g, ' ');
   const lowerText = clean.toLowerCase();
   if (/\batm\s+withdrawal|\bcash\s+withdrawal|\bwithdrawn\b[^.]{0,40}\batm\b/.test(lowerText)) return 'ATM withdrawal';
   for (const format of KNOWN_FORMATS) {
@@ -259,7 +263,7 @@ export function inferMerchant(text: string, _subject = '', type: string | null =
   }
   // HDFC RuPay UPI: "Paid to blinkit.payu@hdfcbank Date:" — the UPI ID is all the bank gives.
   const paidTo = clean.match(/\bpaid\s+to\s+([A-Za-z0-9._*-]+@[A-Za-z][A-Za-z0-9.]*)/i);
-  if (paidTo && readableVpa(paidTo[1])) return paidTo[1];
+  if (paidTo) return readableVpa(paidTo[1]) ? paidTo[1] : 'UPI payment';
   if (/\bdividend\b/.test(lowerText) && type === 'INCOME') return 'Dividend';
   // "to VPA swiggy@ybl SWIGGY on 16-12-26" / "from VPA ravi@okaxis RAVI KUMAR on": the bank's name for the payee.
   const vpaNamed = clean.match(new RegExp(String.raw`\b(?:to|from|by)\s+VPA\s+([A-Za-z0-9._-]+@[A-Za-z][A-Za-z0-9.]*)\s+([A-Za-z][A-Za-z0-9&.' -]{1,45}?)` + MERCHANT_END, 'i'));
@@ -496,7 +500,7 @@ async function fetchMessages(token: string, ids: string[], markGone = false) {
 }
 
 // Bump when classification or merchant extraction changes; pending items from older versions are re-read on sync.
-const PARSER_VERSION = 5;
+const PARSER_VERSION = 6;
 
 /**
  * Re-reads one imported email. Offers and other non-transactions are removed from Review (the email is remembered as

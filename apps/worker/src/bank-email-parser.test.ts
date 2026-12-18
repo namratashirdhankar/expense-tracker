@@ -100,3 +100,16 @@ describe('UPI IDs and PayZapp names', () => {
     expect(inferMerchant('Rs.299.00 is debited from your HDFC Bank Debit Card ending 1234 at PZRECHARGE NON BBPS on 17 Dec, 2026 at 10:58:39.', '', 'EXPENSE')).toBe('RECHARGE NON BBPS');
   });
 });
+
+describe('alert wording is never a name', () => {
+  it('labels HDFC RuPay alerts with a hidden UPI ID and ignores sentence fragments', () => {
+    const subject = '❗  You have done a UPI txn. Check details!';
+    const body = "HDFC BANK --> Dear Customer , Greetings from HDFC Bank! We're sharing this alert to help you quickly check a recent UPI transaction made using your RuPay Credit Card. Transaction Details: Rs.500.00 has been debited from your RuPay Credit Card (ending 1234) Paid to q90023747@ybl Date: 10-10-26 UPI Transaction Reference Number: 1234";
+    expect(inferMerchant(`${subject}\n${body}`, subject, 'EXPENSE')).toBe('UPI payment');
+    expect(inferMerchant('Rs.10 has been debited. Click here to manage your e-Mandates. Please call to report if this transaction was not authorized.', '', 'EXPENSE')).not.toMatch(/manage|report|your/i);
+  });
+  it('does not use the subject as the payee', () => {
+    const subject = 'UPI/IMPS/MB Transaction Alert';
+    expect(inferMerchant(`${subject}\nAn amount of INR 500.00 has been DEBITED on 30/11/26 from your account XX1234.`, subject, 'EXPENSE')).not.toMatch(/imps|mb/i);
+  });
+});
